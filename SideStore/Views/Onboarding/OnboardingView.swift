@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 struct OnboardingView: View {
     var onFinish: (() -> Void)? = nil
     @State private var currentStep = 0
-    private let totalSteps = 5
+    private let totalSteps = 6
 
     var body: some View {
         ZStack {
@@ -32,17 +32,20 @@ struct OnboardingView: View {
                     WelcomeStep(onNext: { currentStep += 1 })
                         .tag(0)
 
-                    PairingFileStep(onNext: { currentStep += 1 })
+                    KazuSignRouteStep(onNext: { currentStep += 1 })
                         .tag(1)
 
-                    LocalDevVPNStep(onNext: { currentStep += 1 })
+                    PairingFileStep(onNext: { currentStep += 1 })
                         .tag(2)
 
-                    AppleIDStep(onNext: { currentStep += 1 })
+                    LocalDevVPNStep(onNext: { currentStep += 1 })
                         .tag(3)
 
-                    CompleteStep(onFinish: complete)
+                    AppleIDStep(onNext: { currentStep += 1 })
                         .tag(4)
+
+                    CompleteStep(onFinish: complete)
+                        .tag(5)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .animation(.easeInOut(duration: 0.25), value: currentStep)
@@ -116,7 +119,7 @@ private struct WelcomeStep: View {
                 .onAppear { isBreathing = true }
 
             VStack(spacing: 8) {
-                Text(NSLocalizedString("Welcome to SideStore", comment: ""))
+                Text("KazuSignへようこそ")
                     .font(.system(size: 28, weight: .bold))
                     .multilineTextAlignment(.center)
 
@@ -702,7 +705,7 @@ private struct CompleteStep: View {
             Spacer()
 
             SwiftUI.Button(action: onFinish) {
-                Text(NSLocalizedString("Open SideStore", comment: ""))
+                Text("KazuSignを開く")
                     .font(.headline)
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
@@ -746,5 +749,30 @@ private struct CompleteStep: View {
             Spacer()
         }
         .padding(.vertical, 2)
+    }
+}
+
+
+/// KazuSign: choose PC start (iloader) or ESign start (on-device pairing +
+/// migration) as a formal setup step, with automatic state detection.
+private struct KazuSignRouteStep: View {
+    let onNext: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            KazuSignSetupWizardView()
+            SwiftUI.Button(action: onNext) {
+                Text("次へ")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Color.accentColor)
+                    .cornerRadius(14)
+            }
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+        }
     }
 }

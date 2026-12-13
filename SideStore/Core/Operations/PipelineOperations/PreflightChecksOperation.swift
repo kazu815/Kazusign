@@ -44,6 +44,30 @@ final class PreflightChecksOperation: BasePipelineOperation<StandaloneOperationC
                 self.setProgress(percent)
             }
             
+            // KazuSign anti-splitting guard: the resigned bundle ID locked in
+            // at first managed install/refresh must never change. A change
+            // (e.g. switching Apple ID/team) would make iOS treat the refresh
+            // as a different app and split its data container, so stop here
+            // with a warning instead of proceeding silently.
+            if let managedApp = operation.app as? InstalledApp {
+                switch operation {
+                case .install, .update, .reinstall, .refresh, .resign, .activate:
+                    let candidateID = managedApp.customBundleIdentifier
+                        ?? (currentTeamID.isEmpty
+                            ? managedApp.resignedBundleIdentifier
+                            : "\(managedApp.bundleIdentifier).\(currentTeamID)")
+                    if let warning = KazuSignAntiSplitGuard.validate(
+                        originalBundleID: managedApp.bundleIdentifier,
+                        candidateResignedBundleID: candidateID
+                    ) {
+                        debugLog("[PreflightChecksOperation] KazuSign anti-split guard stopped operation: \(warning)")
+                        throw OperationError.invalidApp(reason: warning)
+                    }
+                default:
+                    break
+                }
+            }
+
             let isSideStore = (operation.app as? ALTApplication)?.isAltStoreApp == true ||
                                operation.bundleIdentifier.isAltStoreAppID
             guard isSideStore else { continue }

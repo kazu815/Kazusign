@@ -104,3 +104,6 @@ tmp
 
 scratch*.sh
 *.sh
+# KazuSign docs/license must be tracked
+!KAZUSIGN.md
+!licenses/*.md

@@ -424,12 +424,17 @@ public extension InstalledApp
     
     class func fetchAppsForBackgroundRefresh(in context: NSManagedObjectContext) -> [InstalledApp]
     {
-        // Date 6 hours before now.
-        let date = Date().addingTimeInterval(-1 * 6 * 60 * 60)
+        // KazuSign: refresh when the configured interval (1...6 days, default 6)
+        // has passed since the last refresh, or when expiry is within 2 days
+        // regardless of the interval, so a failed attempt still leaves a buffer.
+        let intervalDays = UserDefaults.standard.kazusignRefreshIntervalDays
+        let date = Date().addingTimeInterval(-1 * TimeInterval(intervalDays) * 24 * 60 * 60)
+        let safetyDate = Date().addingTimeInterval(2 * 24 * 60 * 60)
         
-        let predicate = NSPredicate(format: "(%K == YES) AND (%K < %@) AND (%K != %@) AND (%K == nil OR %K == NO OR %K == YES)",
+        let predicate = NSPredicate(format: "(%K == YES) AND ((%K < %@) OR (%K < %@)) AND (%K != %@) AND (%K == nil OR %K == NO OR %K == YES)",
                                     #keyPath(InstalledApp.isActive),
                                     #keyPath(InstalledApp.refreshedDate), date as NSDate,
+                                    #keyPath(InstalledApp.expirationDate), safetyDate as NSDate,
                                     #keyPath(InstalledApp.bundleIdentifier), StoreApp.altstoreAppID,
                                     #keyPath(InstalledApp.storeApp),
                                     #keyPath(InstalledApp.storeApp.isPledgeRequired),
@@ -440,7 +445,7 @@ public extension InstalledApp
                                              sortedBy: [NSSortDescriptor(keyPath: \InstalledApp.expirationDate, ascending: true)],
                                              in: context)
         
-        if let altStoreApp = InstalledApp.fetchAltStore(in: context), altStoreApp.refreshedDate < date
+        if let altStoreApp = InstalledApp.fetchAltStore(in: context), altStoreApp.refreshedDate < date || altStoreApp.expirationDate < safetyDate
         {
             if let storeApp = altStoreApp.storeApp
             {

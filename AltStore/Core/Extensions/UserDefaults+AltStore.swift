@@ -101,6 +101,14 @@ public extension UserDefaults
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
+    // KazuSign: days between automatic refresh attempts (1...6, default 6).
+    @objc var kazusignRefreshIntervalDays: Int {
+        get {
+            let value = self.integer(forKey: #function)
+            return value == 0 ? 6 : min(max(value, 1), 6)
+        }
+        set { self.set(min(max(newValue, 1), 6), forKey: #function) }
+    }
     @objc var isBackgroundServiceEnabled: Bool {
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
@@ -537,6 +545,7 @@ public extension UserDefaults
             #keyPath(UserDefaults.keepAnisetteHeadersAfterLogout): true,
             #keyPath(UserDefaults.keepSideSignHeadersAfterLogout): true,
             #keyPath(UserDefaults.isBackgroundRefreshEnabled): true,
+            #keyPath(UserDefaults.kazusignRefreshIntervalDays): 6,
             #keyPath(UserDefaults.isBackgroundServiceEnabled): true,
             #keyPath(UserDefaults.isBetaUpdatesEnabled): false,
             #keyPath(UserDefaults.permissionCheckingDisabled): true,

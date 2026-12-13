@@ -192,7 +192,7 @@ private extension RefreshAllAppsIntent
         try await DatabaseManager.shared.start()
         
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        let installedApps = await context.perform { InstalledApp.fetchAppsForRefreshingAll(in: context) }
+        let installedApps = await context.perform { InstalledApp.fetchAppsForBackgroundRefresh(in: context) }
         
         try await withCheckedThrowingContinuation { continuation in
             let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications) { (result) in
