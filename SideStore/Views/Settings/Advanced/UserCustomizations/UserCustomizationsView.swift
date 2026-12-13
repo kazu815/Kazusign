@@ -1138,7 +1138,7 @@ struct UserCustomizationsView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 divider
-                Button(action: { showingKazuSignWizard = true }) {
+                SwiftUI.Button(action: { showingKazuSignWizard = true }) {
                     HStack {
                         Text("セットアップウィザード（PC / ESign両対応）")
                             .font(.system(size: 15, weight: .semibold))
