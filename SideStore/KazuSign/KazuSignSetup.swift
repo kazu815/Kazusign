@@ -3,9 +3,8 @@
 //  KazuSign (SideStore fork, AGPL-3.0)
 //
 //  First-launch setup state detection and anti-splitting guard.
-//  On-device pairing flow design is based on SideInstaller by FrizzleM
-//  (https://github.com/FrizzleM/SideInstaller); see
-//  licenses/SideInstaller-LICENSE.md. Non-commercial personal use only.
+//  KazuSign is installed from a PC (Sideloadly) with the user's own
+//  Apple ID; there is no other supported start route.
 //
 
 import Foundation
@@ -14,30 +13,16 @@ import Foundation
 ///
 /// KazuSign keeps the internal bundle ID `com.SideStore.SideStore`. When it is
 /// signed with the user's own Apple ID, the resigning pipeline appends the
-/// team ID (`com.SideStore.SideStore.<TeamID>`). A shared-certificate (ESign)
-/// copy keeps the plain ID, which is how the two states are told apart.
+/// team ID (`com.SideStore.SideStore.<TeamID>`). A copy without that suffix
+/// was not signed with the user's own Apple ID.
 enum KazuSignSigningState: Equatable {
     /// Signed with the user's own Apple ID; self-refresh overwrites in place.
     case ownAppleID(teamSuffix: String)
-    /// Signed with a shared/other certificate (e.g. ESign). Direct overwrite
-    /// by an own-Apple-ID copy is impossible; migration is required.
-    case sharedCertificate
+    /// Not signed with the user's own Apple ID. Reinstall from a PC
+    /// (Sideloadly) with the user's own Apple ID before continuing.
+    case notOwnAppleID
     /// Bundle ID does not match either expected shape.
     case unknown(bundleID: String)
-}
-
-enum KazuSignSetupRoute: String, CaseIterable, Identifiable {
-    case pc
-    case esign
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .pc: return "PCスタート（iloader）"
-        case .esign: return "ESignスタート（PCなし）"
-        }
-    }
 }
 
 struct KazuSignSetupStatus: Equatable {
@@ -55,16 +40,6 @@ struct KazuSignSetupStatus: Equatable {
         return false
     }
 
-    /// Route the wizard should recommend for the current state.
-    var recommendedRoute: KazuSignSetupRoute {
-        switch signingState {
-        case .sharedCertificate, .unknown:
-            return .esign
-        case .ownAppleID:
-            return .pc
-        }
-    }
-
     var summaryText: String {
         switch signingState {
         case .ownAppleID:
@@ -73,11 +48,11 @@ struct KazuSignSetupStatus: Equatable {
                     ? "自分のApple IDで署名済み・ペアリング済み・サインイン済みです。このまま上書き更新と自動再署名ができます。"
                     : "自分のApple IDで署名済みでペアリングファイルもあります。Apple IDにサインインすれば自動再署名が使えます。"
             }
-            return "自分のApple IDで署名済みですが、ペアリングファイルがありません。PC（iloader）で配置するか、端末内ペアリングを行ってください。"
-        case .sharedCertificate:
-            return "ESign等の共有証明書で署名された状態です。直接上書きはできないため、端末内ペアリング後に自分のApple IDで新しいKazuSignをインストールし、移行してください。移行と自己更新の確認が終わるまで旧アプリは消さないでください。"
-        case .unknown(let bundleID):
-            return "想定外のBundle ID（\(bundleID)）です。セットアップウィザードの案内に従って状態を確認してください。"
+            return "自分のApple IDで署名済みですが、ペアリングファイルがありません。ペアリングファイル管理から取り込んでください。"
+        case .notOwnAppleID:
+            return "自分のApple IDで署名された状態ではありません。PCのSideloadlyで、自分のApple IDを使ってKazuSignを署名・インストールし直してください。"
+        case .unknown:
+            return "想定外の署名状態です。PCのSideloadlyで、自分のApple IDを使ってKazuSignを署名・インストールし直してください。"
         }
     }
 
@@ -89,7 +64,7 @@ struct KazuSignSetupStatus: Equatable {
         let base = "com.SideStore.SideStore"
         let signingState: KazuSignSigningState
         if bundleID == base {
-            signingState = .sharedCertificate
+            signingState = .notOwnAppleID
         } else if bundleID.hasPrefix(base + ".") {
             signingState = .ownAppleID(teamSuffix: String(bundleID.dropFirst(base.count + 1)))
         } else {

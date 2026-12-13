@@ -15,12 +15,15 @@ WHITE = (245, 245, 240)
 
 
 def k_mask():
+    # K scaled 1.18x around the center for stronger presence at small sizes.
+    def t(x, y):
+        return (512 + (x - 512) * 1.18, 512 + (y - 512) * 1.18)
     mask = Image.new("L", (SIZE, SIZE), 0)
     d = ImageDraw.Draw(mask)
-    d.rectangle([350, 272, 452, 752], fill=255)                       # stem
-    d.polygon([(452, 512), (630, 272), (742, 272), (564, 512)], fill=255)  # upper arm
-    d.polygon([(540, 512), (752, 752), (640, 752), (452, 580)], fill=255)  # leg
-    d.polygon([(452, 424), (566, 512), (452, 600)], fill=255)         # junction
+    d.rectangle([*t(350, 272), *t(452, 752)], fill=255)                       # stem
+    d.polygon([t(452, 512), t(630, 272), t(742, 272), t(564, 512)], fill=255)  # upper arm
+    d.polygon([t(540, 512), t(752, 752), t(640, 752), t(452, 580)], fill=255)  # leg
+    d.polygon([t(452, 424), t(566, 512), t(452, 600)], fill=255)              # junction
     return mask
 
 

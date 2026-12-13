@@ -125,11 +125,11 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
             let isDifferentSideStore = Self.isDifferentSideStoreContainer(installedApp, resignedAppBundle)
             if isDifferentSideStore {
                 self.debugLog("""
-                [WARN] Skipped inserting/updating into InstalledApp table for SideStore:
+                [WARN] Skipped inserting/updating into InstalledApp table for KazuSign:
                     - Resigned Bundle ID: '\(resignedAppBundle.bundleIdentifier)'
                     - Active Container Bundle ID: '\(installedApp.resignedBundleIdentifier)'
-                    Reason: A different bundle ID installs SideStore as a new app container which initializes its own database upon launch.
-                            Hence we do not perist current change to prevent corruption of current sidestore's database entry.
+                    Reason: A different bundle ID installs KazuSign as a new app container which initializes its own database upon launch.
+                            Hence we do not perist current change to prevent corruption of current KazuSign's database entry.
                     
                 """)
             } else {
@@ -425,7 +425,7 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
             //
             //         let content = UNMutableNotificationContent()
             //         content.title = "Refreshing..."
-            //         content.body = "SideStore will automatically move to the homescreen to finish refreshing!"
+            //         content.body = "KazuSign will automatically move to the homescreen to finish refreshing!"
             //         let notification = UNNotificationRequest(identifier: Bundle.Info.appbundleIdentifier + ".FinishRefreshNotification", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false))
             //         try? await UNUserNotificationCenter.current().add(notification)
             //         

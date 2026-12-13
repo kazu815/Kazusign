@@ -78,9 +78,11 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
         #if os(tvOS)
         return FileManager.default.cachesDirectory
         #else
-        guard let sharedDirectoryURL = FileManager.default.altstoreSharedDirectory else {
-            return FileManager.default.temporaryDirectory.appendingPathComponent("MissingAppGroupContainer")
-        }
+        // KazuSign: a copy without an App Group entitlement must still
+        // launch. Fall back to the app's private Application Support
+        // directory; the own-Apple-ID copy uses the shared container.
+        let sharedDirectoryURL = FileManager.default.altstoreSharedDirectory
+            ?? FileManager.default.applicationSupportDirectory
         
         let databaseDirectoryURL = sharedDirectoryURL.appendingPathComponent("Database")
         try? FileManager.default.createDirectory(at: databaseDirectoryURL, withIntermediateDirectories: true, attributes: nil)
@@ -110,13 +112,8 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     }
     
     open func loadPersistentStores() async throws {
-        #if !os(tvOS)
-        guard FileManager.default.altstoreSharedDirectory != nil else {
-            throw DatabaseError.missingAppGroup(
-                reason: NSLocalizedString("Unable to access the shared App Group container. Refusing to create or use a private sandbox fallback database.", comment: "")
-            )
-        }
-        #endif
+        // KazuSign: no App Group entitlement is not fatal;
+        // defaultDirectoryURL() falls back to private storage. See above.
 
         for description in self.persistentStoreDescriptions {
             guard let url = description.url,
@@ -149,14 +146,14 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     private func validateMigrationCompatibility(metadata: [String: Any], configuration: String?) throws {
         guard let sourceModel = NSManagedObjectModel.mergedModel(from: Bundle.allBundles, forStoreMetadata: metadata) else {
             throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("The database on disk was created with a newer version of SideStore. Downgrading the database schema is not supported. Please update SideStore or reset your database.", comment: "")
+                reason: NSLocalizedString("The database on disk was created with a newer version of KazuSign. Downgrading the database schema is not supported. Please update KazuSign or reset your database.", comment: "")
             )
         }
         
         var mappingModel: NSMappingModel?
         guard self.progressiveMigrationManager(forSourceModel: sourceModel, destinationModel: self.managedObjectModel, configuration: configuration, mappingModel: &mappingModel) != nil, mappingModel != nil else {
             throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("No valid migration path exists to downgrade this database. Please update SideStore or reset your database.", comment: "")
+                reason: NSLocalizedString("No valid migration path exists to downgrade this database. Please update KazuSign or reset your database.", comment: "")
             )
         }
     }
@@ -221,7 +218,7 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
         
         guard let sourceModel = NSManagedObjectModel.mergedModel(from: Bundle.allBundles, forStoreMetadata: sourceMetadata) else {
             throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("The database on disk was created with a newer version of SideStore. Downgrading the database schema is not supported. Please update SideStore or reset your database.", comment: "")
+                reason: NSLocalizedString("The database on disk was created with a newer version of KazuSign. Downgrading the database schema is not supported. Please update KazuSign or reset your database.", comment: "")
             )
         }
         
