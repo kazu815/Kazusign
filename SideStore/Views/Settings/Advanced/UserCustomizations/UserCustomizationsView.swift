@@ -117,75 +117,7 @@ struct UserCustomizationsView: View {
                 }
 
 
-                // Section: KAZUSIGN
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("KAZUSIGN")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.6))
-                        .padding(.horizontal, 16)
-
-                    VStack(spacing: 0) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("自動再署名の間隔")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundColor(.white)
-                                Text("失敗したら翌日に再試行し、期限まで2日を切ったら間隔に関係なく更新を試みます")
-                                    .font(.system(size: 12, weight: .regular))
-                                    .foregroundColor(Color.white.opacity(0.6))
-                            }
-                            Spacer()
-                            Picker("自動再署名の間隔", selection: Binding(
-                                get: { kazusignRefreshIntervalDays },
-                                set: { newValue in
-                                    kazusignRefreshIntervalDays = newValue
-                                    UserDefaults.standard.kazusignRefreshIntervalDays = newValue
-                                }
-                            )) {
-                                ForEach(1...6, id: \.self) { days in
-                                    Text("\(days)日").tag(days)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .tint(Color(uiColor: ThemeManager.shared.primaryColor))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 50)
-
-                        divider
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("セットアップ状態")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundColor(.white)
-                            Text(kazusignSetupStatusText)
-                                .font(.system(size: 12, weight: .regular))
-                                .foregroundColor(Color.white.opacity(0.6))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    }
-                        divider
-                        Button(action: { showingKazuSignWizard = true }) {
-                            HStack {
-                                Text("セットアップウィザード（PC / ESign両対応）")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .foregroundColor(Color.white.opacity(0.6))
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                        }
-                        .sheet(isPresented: $showingKazuSignWizard) {
-                            NavigationView { KazuSignSetupWizardView() }
-                        }
-                    .background(Color.settingsRowBackground)
-                    .cornerRadius(14)
-                }
+                kazusignSection
 
                 // Section 1: ANISETTE
                 VStack(alignment: .leading, spacing: 8) {
@@ -1151,6 +1083,79 @@ struct UserCustomizationsView: View {
             exit(0)
         } else {
             syncMinimuxerBackendFromUserDefaults()
+        }
+    }
+
+    // KazuSign settings, extracted from body to keep type-checking tractable.
+    private var kazusignSection: some View {
+        // Section: KAZUSIGN
+        VStack(alignment: .leading, spacing: 8) {
+            Text("KAZUSIGN")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Color.white.opacity(0.6))
+                .padding(.horizontal, 16)
+
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自動再署名の間隔")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(.white)
+                        Text("失敗したら翌日に再試行し、期限まで2日を切ったら間隔に関係なく更新を試みます")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundColor(Color.white.opacity(0.6))
+                    }
+                    Spacer()
+                    Picker("自動再署名の間隔", selection: Binding(
+                        get: { kazusignRefreshIntervalDays },
+                        set: { newValue in
+                            kazusignRefreshIntervalDays = newValue
+                            UserDefaults.standard.kazusignRefreshIntervalDays = newValue
+                        }
+                    )) {
+                        ForEach(1...6, id: \.self) { days in
+                            Text("\(days)日").tag(days)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(Color(uiColor: ThemeManager.shared.primaryColor))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(minHeight: 50)
+
+                divider
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("セットアップ状態")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(kazusignSetupStatusText)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundColor(Color.white.opacity(0.6))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                divider
+                Button(action: { showingKazuSignWizard = true }) {
+                    HStack {
+                        Text("セットアップウィザード（PC / ESign両対応）")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundColor(Color.white.opacity(0.6))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .sheet(isPresented: $showingKazuSignWizard) {
+                    NavigationView { KazuSignSetupWizardView() }
+                }
+            }
+            .background(Color.settingsRowBackground)
+            .cornerRadius(14)
         }
     }
 }

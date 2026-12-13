@@ -192,8 +192,20 @@ endif
 build:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Building for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
-	@xcodebuild archive -archivePath ./SideStore \
-		$(COMMON_BUILD_SETTINGS)
+	@set -o pipefail; xcodebuild archive -archivePath ./SideStore \
+		$(COMMON_BUILD_SETTINGS) 2>&1 | tee /tmp/kazusign-build.log; \
+	status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		grep -E "error:|BUILD FAILED|The following build commands failed" /tmp/kazusign-build.log | head -n 40 | while IFS= read -r line; do \
+			esc=$$(printf '%s' "$$line" | sed 's/%/%25/g'); \
+			echo "::error::$$esc"; \
+		done; \
+		tail -n 20 /tmp/kazusign-build.log | while IFS= read -r line; do \
+			esc=$$(printf '%s' "$$line" | sed 's/%/%25/g'); \
+			echo "::error::tail: $$esc"; \
+		done; \
+		exit $$status; \
+	fi
 
 build-and-test:
 	@rm -rf build/tests/test-results.xcresult
