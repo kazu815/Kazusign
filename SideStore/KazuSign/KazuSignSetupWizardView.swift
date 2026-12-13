@@ -81,7 +81,7 @@ struct KazuSignSetupWizardView: View {
             Text(status.summaryText)
                 .font(.footnote)
                 .foregroundColor(.secondary)
-            Button("状態を再判定") {
+            SwiftUI.Button("状態を再判定") {
                 status = KazuSignSetupStatus.current()
                 route = status.recommendedRoute
             }
@@ -167,7 +167,7 @@ struct KazuSignSetupWizardView: View {
     }
 
     private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        SwiftUI.Button(action: action) {
             Text(title)
                 .font(.headline)
                 .foregroundColor(.black)
