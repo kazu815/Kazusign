@@ -112,7 +112,7 @@ private extension TabBarController
     /// `viewDidLoad()` (and thus tab filtering) to run first so a deep link
     /// arriving before the tab bar is on screen cannot select a tab by its
     /// old storyboard index.
-    func selectTab(_ tab: Tab)
+    private func selectTab(_ tab: Tab)
     {
         self.loadViewIfNeeded()
         self.selectedIndex = tab.rawValue
