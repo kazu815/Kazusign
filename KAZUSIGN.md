@@ -59,4 +59,4 @@ SideStore / AltStore 由来のコードは AGPL-3.0。本リポジトリは公�
 LICENSE と帰属表示を保持する。公式 SideStore とは無関係。
 同梱する第三者ライセンスファイルはそのまま保持する。
 
-<!-- rebuild trigger: runner infra failure on build-12, build-13, run #14, run #15, run #16, run #17, run #18 and run #19 (hosted runner not acquired); retrigger 2026-12-15 00:21 JST -->
+<!-- rebuild trigger: runner infra failure on build-12, build-13, run #14, run #15, run #16, run #17, run #18, run #19 and run #20 (hosted runner not acquired); retrigger 2026-12-15 03:41 JST -->
