@@ -112,6 +112,13 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     }
     
     open func loadPersistentStores() async throws {
+        // KazuSign: loading twice (e.g. Retry after a later startup step
+        // failed) throws "Can't add the same store twice". Already-loaded
+        // stores mean this step is done.
+        if !self.persistentStoreCoordinator.persistentStores.isEmpty {
+            self.configure(self.viewContext, parent: nil)
+            return
+        }
         // KazuSign: no App Group entitlement is not fatal;
         // defaultDirectoryURL() falls back to private storage. See above.
 
