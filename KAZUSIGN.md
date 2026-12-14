@@ -58,3 +58,5 @@ WireGuard Loopback 案内 → Apple ID サインイン → 完了の順に進む
 SideStore / AltStore 由来のコードは AGPL-3.0。本リポジトリは公開し、
 LICENSE と帰属表示を保持する。公式 SideStore とは無関係。
 同梱する第三者ライセンスファイルはそのまま保持する。
+
+<!-- rebuild trigger: runner infra failure on build-12 -->
