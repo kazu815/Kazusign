@@ -1031,7 +1031,7 @@ struct UserCustomizationsView: View {
     }
 
     private func exportWireGuardConfig() {
-        guard let url = Bundle.main.url(forResource: "KazuSign", withExtension: "conf") else {
+        guard let url = Bundle.main.url(forResource: "KazuSign", withExtension: "conf") ?? Bundle.main.url(forResource: "SideStore", withExtension: "conf") else { // KazuSign: bundle resource keeps upstream name
             if let top = UIApplication.shared.topViewController() {
                 let toastView = ToastView(text: NSLocalizedString("KazuSign.conf missing!", comment: ""), detailText: "Unable to locate KazuSign.conf in bundle resources.")
                 toastView.show(in: top)

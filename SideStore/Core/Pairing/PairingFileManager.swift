@@ -172,7 +172,7 @@ final class PairingFileManager: NSObject {
         guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-        let parsed = try parse(content: content, preferred: nil)
+        let parsed = try parse(content: content, preferred: preferredProtocol ?? .rppairing) // KazuSign: ambiguous files default to Remote Pairing
         return (content, parsed)
     }
 

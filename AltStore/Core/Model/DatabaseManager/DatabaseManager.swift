@@ -207,11 +207,8 @@ public class DatabaseManager: @unchecked Sendable
         try await context.perform {
             guard let localAppBundle = ALTApplication(fileURL: Bundle.Info.activeBundleURL) else { return }
             
-            #if !targetEnvironment(simulator)
-            guard localAppBundle.provisioningProfile != nil else {
-                throw ALTError(.invalidApp)
-            }
-            #endif
+            // KazuSign: a missing embedded provisioning profile (external
+            // signing tools strip it) must not block launch.
             
             let altStoreSource: Source
             
@@ -225,7 +222,7 @@ public class DatabaseManager: @unchecked Sendable
             }
             
             // Make sure to always update source URL to be current.
-            try! altStoreSource.setSourceURL(Source.altStoreSourceURL)
+            try? altStoreSource.setSourceURL(Source.altStoreSourceURL) // KazuSign: non-fatal
             
             let storeApp: StoreApp
             

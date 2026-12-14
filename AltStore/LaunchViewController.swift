@@ -75,7 +75,7 @@ final class LaunchViewController: UIViewController {
     }
 
     private nonisolated func runLaunchSequence() async {
-        guard await retries < maxRetries else { return }
+        // KazuSign: no retry cap; a capped Retry button is a dead end.
         await MainActor.run{
             retries += 1
         }
@@ -123,6 +123,11 @@ final class LaunchViewController: UIViewController {
         extraActions.forEach { alert.addAction($0) }
         alert.addAction(UIAlertAction(title: NSLocalizedString("Retry", comment: ""), style: .default) { _ in
             Task { await retryCallback?() }
+        })
+        // KazuSign: never trap the user on this alert.
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Continue Anyway", comment: ""), style: .cancel) { [weak self] _ in
+            self?.didFinishLaunching = true
+            self?.transitionToMainInterface()
         })
         present(alert, animated: true)
     }

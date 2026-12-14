@@ -96,19 +96,27 @@ private struct PairingStep: View {
 
 private struct WireGuardStep: View {
     let onNext: () -> Void
+    @State private var exportURL: URL? = nil
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("WireGuard Loopback").font(.system(size: 24, weight: .bold))
                 stepRow(1, "App StoreからWireGuardをインストールする")
-                stepRow(2, "設定 > Advanced Settings > User Customizations の「Export WireGuard Config」でKazuSign.confを書き出し、WireGuardに取り込む（セットアップ完了後でも可）")
+                stepRow(2, "下のボタンで設定ファイルを書き出し、WireGuardに取り込む")
+                actionButton("WireGuard設定を書き出す") {
+                    exportURL = Bundle.main.url(forResource: "KazuSign", withExtension: "conf")
+                        ?? Bundle.main.url(forResource: "SideStore", withExtension: "conf")
+                }
                 stepRow(3, "WireGuardでLoopbackトンネルを有効にする。アプリのインストール・更新のときは有効なままにしてください")
             }
             .padding(24).frame(maxWidth: 560).frame(maxWidth: .infinity)
         }
         nextButton("次へ（Apple IDサインイン）", action: onNext)
             .padding(.horizontal, 24).padding(.bottom, 16)
+        .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
+            if let exportURL { ActivityViewController(activityItems: [exportURL]) }
+        }
     }
 }
 
@@ -238,7 +246,7 @@ private struct AppleIDStep: View {
                         .background(isAuthenticated ? Color.accentColor : Color.gray.opacity(0.4))
                         .cornerRadius(14)
                 }
-                .disabled(!isAuthenticated && !isSigningIn)
+                .disabled(!isAuthenticated || isSigningIn)
 
                 SwiftUI.Button(action: onNext) {
                     Text(NSLocalizedString("Set Up Later", comment: ""))
