@@ -145,7 +145,11 @@ final class PairingFileManager: NSObject {
 
     @discardableResult
     func savePairingFile(contents: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
-        let parsed = try parse(content: contents, preferred: preferred)
+        // KazuSign: files containing both protocols are ambiguous and the
+        // Preferred Protocol row is display-only, so default to Remote
+        // Pairing instead of failing the import.
+        let parsed = try parse(content: contents, preferred: preferred ?? preferredProtocol ?? .rppairing)
+        preferredProtocol = parsed.mode
         let destinationURL = pairingFileURL(for: parsed.mode)
         let fm = FileManager.default
         if fm.fileExists(atPath: destinationURL.path) {
