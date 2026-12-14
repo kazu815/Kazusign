@@ -65,7 +65,9 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
         }
 
         if UserDefaults.standard.enableEMPforWireguard {
-            try await startEMProxy()
+            // KazuSign: EMProxy start failure is retried by
+            // ensureMinimuxerReady in the pipeline; don't abort here.
+            try? await startEMProxy()
         }
         
         defer {
@@ -175,12 +177,18 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
                     throw error
                 }
                 
-                content.title = NSLocalizedString("Refreshed Apps", comment: "")
-                content.body = NSLocalizedString("All apps have been refreshed.", comment: "")
+                content.title = "アプリを更新しました"
+                content.body = "すべてのアプリの署名を更新しました。"
             } catch let opError as OperationError {
                 switch opError {
-                case .noConnection, .noVPN, .noInstalledApps:
+                case .noInstalledApps:
                     shouldPresentAlert = false
+                case .noConnection, .noVPN, .invalidVPN:
+                    // KazuSign: VPN/Wi-Fi off is the most common silent
+                    // expiry cause; the user must be told.
+                    content.title = "アプリを更新できませんでした"
+                    content.body = opError.localizedDescription
+                    shouldPresentAlert = true
                 default:
                     self.debugLog("Failed to refresh apps in background: \(opError)")
                     content.title = NSLocalizedString("Failed to Refresh Apps", comment: "")

@@ -207,13 +207,31 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
 public func ensureMinimuxerReady() async throws {
     if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
         throw OperationError.invalidVPN(
-            reason: "WireGuard VPN is not supported with Cellular Refresh because iOS pauses the WireGuard tunnel when cellular data is toggled off."
+            reason: "Cellular Refreshが有効だとWireGuardが止まるため更新できません。設定でCellular Refreshをオフにしてください。"
         )
     }
     if !CellularRefreshManager.shared.isEnabled {
-        try await withRemotePairingRetry {
-            if case .failure(let error) = await isMinimuxerReady() {
-                throw error.asOperationError
+        do {
+            try await withRemotePairingRetry {
+                if case .failure(let error) = await isMinimuxerReady() {
+                    throw error.asOperationError
+                }
+            }
+        } catch let opError as OperationError {
+            // KazuSign: pairing imported after launch (or a background
+            // Intent process) leaves minimuxer unstarted until app restart.
+            // Start it here once and re-check instead of failing refresh.
+            switch opError {
+            case .minimuxerNotStarted, .pairingNotComplete, .noVPN, .invalidVPN:
+                guard let pairingFile = PairingFileManager.shared.fetchPairingFile() else { throw opError }
+                try await AppBootManager.shared.startMinimuxer(pairingFile: pairingFile)
+                try await withRemotePairingRetry {
+                    if case .failure(let error) = await isMinimuxerReady() {
+                        throw error.asOperationError
+                    }
+                }
+            default:
+                throw opError
             }
         }
     }

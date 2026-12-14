@@ -34,10 +34,12 @@ struct KazuSignSetupStatus: Equatable {
     /// file, and is signed in. Only then is automatic re-signing expected to
     /// work without further steps.
     var isComplete: Bool {
-        if case .ownAppleID = signingState {
-            return hasPairingFile && isAuthenticated
-        }
-        return false
+        // KazuSign: a Sideloadly-installed own-Apple-ID copy keeps the base
+        // bundle ID (no team suffix), so bundle ID alone cannot prove it is
+        // not own-signed. Once signed in with pairing present, setup can
+        // proceed; the first refresh establishes the suffixed identity.
+        if case .unknown = signingState { return false }
+        return hasPairingFile && isAuthenticated
     }
 
     var summaryText: String {
@@ -50,7 +52,13 @@ struct KazuSignSetupStatus: Equatable {
             }
             return "自分のApple IDで署名済みですが、ペアリングファイルがありません。ペアリングファイル管理から取り込んでください。"
         case .notOwnAppleID:
-            return "自分のApple IDで署名された状態ではありません。PCのSideloadlyで、自分のApple IDを使ってKazuSignを署名・インストールし直してください。"
+            if isAuthenticated && hasPairingFile {
+                return "サインイン済み・ペアリング済みです。初回更新で自分のApple ID署名に切り替わり、以降は自動再署名できます。"
+            }
+            if isAuthenticated {
+                return "サインイン済みです。ペアリングファイルを取り込めば自動再署名が使えます。"
+            }
+            return "Apple IDにサインインしてください。サインインできない場合は、PCのSideloadlyで自分のApple IDを使ってKazuSignを入れ直してください。"
         case .unknown:
             return "想定外の署名状態です。PCのSideloadlyで、自分のApple IDを使ってKazuSignを署名・インストールし直してください。"
         }

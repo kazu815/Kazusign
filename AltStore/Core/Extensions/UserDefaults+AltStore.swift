@@ -565,7 +565,7 @@ public extension UserDefaults
             #keyPath(UserDefaults.useLocalVPN): true,
             #keyPath(UserDefaults.acceptIPv6ConnectionConfig): false,
             #keyPath(UserDefaults.isAutoRetryRemotePairingPortEnabled): true,
-            #keyPath(UserDefaults.enableEMPforWireguard): false,
+            #keyPath(UserDefaults.enableEMPforWireguard): true, // KazuSign: WireGuard Loopback is the supported route
             #keyPath(UserDefaults.skipNonCopyableBackupFiles): true,
             
             #keyPath(UserDefaults.responseCachingDisabled): false,

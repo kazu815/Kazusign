@@ -174,7 +174,7 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
                 }
             }
             
-            return .result(dialog: "All apps have been refreshed.")
+            return .result(dialog: "すべてのアプリを更新しました。")
         }
         catch
         {
@@ -219,8 +219,10 @@ private extension RefreshAllAppsIntent
             }
             
             guard let operation else {
+                // KazuSign: never leave the continuation unresumed (hang).
                 debugLog("[RefreshAllAppsIntent] backgroundRefresh instance is nil")
-                return 
+                continuation.resume(throwing: OperationError.unknownResult)
+                return
             }
             
             operation.ignoresServerNotFoundError = false

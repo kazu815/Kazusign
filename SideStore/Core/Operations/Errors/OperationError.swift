@@ -49,13 +49,13 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
     public var rawDescription: String {
         switch self {
         case .noInstalledApps:
-            return "There are no active sideloaded apps to refresh."
+            return "更新対象のアプリがありません。"
         case .noSources:
             return "There are no KazuSign sources."
         case .notAuthenticated:
-            return "You are not signed in."
+            return "Apple IDにサインインしていません。設定からサインインしてください。"
         case .timedOut:
-            return "The operation timed out."
+            return "処理がタイムアウトしました。Wi-FiとWireGuard（Loopback）がオンか確認して、もう一度試してください。"
         case .unableToConnectSideJIT:
             return "Unable to connect to SideJITServer. Please check that you are on the same Wi-Fi of and your Firewall has been set correctly on your server."
         case .unableToRespondSideJITDevice:
@@ -66,9 +66,9 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .cacheClearError(let errors):
             return "An error occurred while clearing the cache: \(errors.joined(separator: "\n"))"
         case .certificateExpired(let appName):
-            return "The signing certificate used to install “\(appName)” has expired. Please re-sign or reinstall the app."
+            return "「\(appName)」の署名証明書が期限切れです。再署名するか入れ直してください。"
         case .certificateRevoked(let appName):
-            return "The signing certificate used to install “\(appName)” was revoked on the Apple Developer portal. Please re-sign or reinstall the app."
+            return "「\(appName)」の署名証明書が失効しています。再署名するか入れ直してください。"
         case .customCertificateExpired(_, let activeTeam):
             return "Your active custom/third-party signing certificate (Team: \(activeTeam)) has expired.\n\nIf you did not intend to use a custom certificate, please reset it in Settings -> Advanced -> Certificates."
         case .customCertificateRevoked(_, let activeTeam):
@@ -78,15 +78,15 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .invalidApp(let reason):
             return "The app is in an invalid format: \(reason)"
         case .invalidPairingFile(let reason):
-            return "The current pairing file is invalid. Reason: \(reason)\n\nPlease make sure to input a valid pairing file! If the issue persists, replace your pairing with iloader or idevice_pair."
+            return "ペアリングファイルが無効です（\(reason)）。PCでペアリングファイルを作り直して取り込んでください。"
         case .invalidParameters(let msg):
             return "Invalid parameters: \n\(msg)"
         case .invalidResponse(let reason):
             return "Invalid server response: \(reason)"
         case .invalidVPN(let reason):
-            return "VPN Connection Error:\n\(reason)\n\nPlease make sure LocalDevVPN is connected and running properly."
+            return "WireGuard（Loopback）が有効になっていません（\(reason)）。WireGuardアプリでLoopbackトンネルをオンにしてから、もう一度試してください。"
         case .minimuxerNotStarted(let reason):
-            return "Minimuxer has not been started yet: \(reason)\n\nPlease complete pairing or start minimuxer before performing operations."
+            return "端末との接続がまだ開始されていません（\(reason)）。ペアリングファイルを取り込んで、WireGuard（Loopback）をオンにしてから試してください。"
         case .missingAppBundle(let reason):
             return "The app bundle could not be found: \(reason)"
         case .missingAppGroup(let name):
@@ -98,23 +98,23 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .missingUpdate(let appName):
             return "No supported update could be found for “\(appName)”."
         case .noConnection(let reason):
-            return "Network Connection Error:\n\(reason)\n\nPlease connect to Wi-Fi before attempting further operations."
+            return "ネットワークに接続できません（\(reason)）。Wi-Fiに接続してから試してください。"
         case .noDevice(let reason):
-            return "KazuSign is unable to reach the device endpoint:\n\(reason)\n\nPlease check your Connection Configuration in Settings."
+            return "端末に接続できません（\(reason)）。Wi-FiとWireGuard（Loopback）がオンか確認してください。"
         case .noVPN(let reason):
-            return "VPN Connection Error:\n\(reason)\n\nPlease make sure LocalDevVPN is connected and running properly."
+            return "WireGuard（Loopback）が有効になっていません（\(reason)）。WireGuardアプリでLoopbackトンネルをオンにしてから、もう一度試してください。"
         case .notReachable(let reason):
             return reason.isEmpty ? "Device is not reachable at the specified IP or Endpoint." : reason
         case .openAppFailed(let name):
             return "KazuSign was denied permission to launch \(name)."
         case .pairingNotComplete(let reason):
-            return "Pairing Required: \(reason)\n\nWithout a valid pairing file, KazuSign operations cannot connect to your device. Please pair your device or import a valid pairing file."
+            return "ペアリングファイルが必要です（\(reason)）。設定のペアリングファイル管理から取り込んでください。"
         case .pledgeInactive(let appName):
             return "Your pledge is no longer active. Please renew it to continue using \(appName) normally."
         case .SideJITIssue(let error):
             return "An error occurred while using SideJIT: \(error)"
         case .unknownUDID(let reason):
-            return "KazuSign could not determine this device's UDID: \(reason)\n\nPlease replace your pairing using iloader or idevice_pair."
+            return "端末を特定できませんでした（\(reason)）。ペアリングファイルを作り直して取り込んでください。"
         }
     }
 
@@ -129,11 +129,11 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
     public var recoverySuggestion: String? {
         switch self {
         case .invalidPairingFile:
-            return NSLocalizedString("Import a valid mobiledevicepairing file.", comment: "")
+            return "有効なペアリングファイルを取り込んでください。"
         case .invalidVPN, .noVPN:
-            return NSLocalizedString("Make sure LocalDevVPN is connected and running!", comment: "")
+            return "WireGuardでLoopbackトンネルをオンにしてください。"
         case .noConnection:
-            return NSLocalizedString("Connect to a Wi-Fi network, Bridge or a Wired network connection!", comment: "")
+            return "Wi-Fiに接続してください。"
         default:
             return nil
         }

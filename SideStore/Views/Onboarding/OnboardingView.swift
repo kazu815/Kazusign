@@ -105,6 +105,8 @@ private struct WireGuardStep: View {
                 stepRow(1, "App StoreからWireGuardをインストールする")
                 stepRow(2, "下のボタンで設定ファイルを書き出し、WireGuardに取り込む")
                 actionButton("WireGuard設定を書き出す") {
+                    // KazuSign: without this, EMProxy never starts and refresh fails.
+                    UserDefaults.standard.enableEMPforWireguard = true
                     exportURL = Bundle.main.url(forResource: "KazuSign", withExtension: "conf")
                         ?? Bundle.main.url(forResource: "SideStore", withExtension: "conf")
                 }
