@@ -45,10 +45,10 @@ public class InstalledExtension: BaseEntity, InstalledAppProtocol
         #if targetEnvironment(simulator)
         self.expirationDate = self.refreshedDate.addingTimeInterval(60 * 60 * 24 * 7)
         #else
-        guard let expirationDate = resignedAppExtensionBundle.provisioningProfile?.expirationDate else {
-            throw ALTError.invalidApp(reason: "The app extension is missing a valid provisioning profile.")
-        }
-        self.expirationDate = expirationDate
+        // KazuSign: extensions signed by external tools may lack an embedded
+        // provisioning profile. Don't block launch; assume 7-day expiry.
+        self.expirationDate = resignedAppExtensionBundle.provisioningProfile?.expirationDate
+            ?? self.refreshedDate.addingTimeInterval(60 * 60 * 24 * 7)
         #endif
         
         self.update(resignedAppExtensionBundle: resignedAppExtensionBundle)

@@ -268,10 +268,9 @@ public class InstalledApp: BaseEntity, InstalledAppProtocol
         #if targetEnvironment(simulator)
         self.expirationDate = self.refreshedDate.addingTimeInterval(60 * 60 * 24 * 7)
         #else
-        guard let expirationDate = resignedAppBundle.provisioningProfile?.expirationDate else {
-            throw ALTError.invalidApp(reason: "The app is missing a valid provisioning profile.")
-        }
-        self.expirationDate = expirationDate
+        // KazuSign: see InstalledExtension; missing profile must not block launch.
+        self.expirationDate = resignedAppBundle.provisioningProfile?.expirationDate
+            ?? self.refreshedDate.addingTimeInterval(60 * 60 * 24 * 7)
         #endif
         
         // In practice this update() is redundant because we always call update() again after init from callers,
