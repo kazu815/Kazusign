@@ -35,7 +35,7 @@ public final class PairingFileManagementViewModel: ObservableObject {
     @Published public var preferredProtocol: PairingProtocol? = nil
     @Published public var isGlobalHideActive: Bool = true
     @Published public var revealedFieldKeys: Set<String> = []
-    @Published public var showFileImporter: Bool = false
+    private var documentPickerDelegate: PairingDocumentPickerDelegate?
     @Published public var targetImportMode: PairingProtocol? = nil
     @Published public var activeAlert: ActiveAlert? = nil
     @Published public var isActivating: Bool = false
@@ -72,7 +72,31 @@ public final class PairingFileManagementViewModel: ObservableObject {
 
     public func promptImport(for mode: PairingProtocol) {
         targetImportMode = mode
-        showFileImporter = true
+        #if !os(tvOS)
+        // KazuSign: SwiftUI .fileImporter presents a black screen and traps
+        // the user on device, so present the UIKit picker directly.
+        guard let topVC = UIApplication.shared.topViewController() else {
+            activeAlert = .importError("ファイル選択画面を開けませんでした。もう一度お試しください。")
+            return
+        }
+        let delegate = PairingDocumentPickerDelegate { [weak self] result in
+            self?.documentPickerDelegate = nil
+            // Cancellation just returns to this screen.
+            if case .success = result {
+                self?.handleImportResult(result)
+            } else {
+                self?.targetImportMode = nil
+            }
+        }
+        documentPickerDelegate = delegate
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: allowedPairingTypes,
+            asCopy: true
+        )
+        picker.delegate = delegate
+        picker.shouldShowFileExtensions = true
+        topVC.present(picker, animated: true)
+        #endif
     }
 
     public func handleImportResult(_ result: Result<URL, Error>) {
@@ -216,3 +240,26 @@ public final class PairingFileManagementViewModel: ObservableObject {
         activeAlert = .resetCompleted
     }
 }
+
+#if !os(tvOS)
+/// Retains itself via the view model until the picker finishes.
+final class PairingDocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    private let completion: (Result<URL, Error>) -> Void
+
+    init(completion: @escaping (Result<URL, Error>) -> Void) {
+        self.completion = completion
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else {
+            completion(.failure(CocoaError(.fileNoSuchFile)))
+            return
+        }
+        completion(.success(url))
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        completion(.failure(CocoaError(.userCancelled)))
+    }
+}
+#endif

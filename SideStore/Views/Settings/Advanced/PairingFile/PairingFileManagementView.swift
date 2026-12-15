@@ -48,14 +48,6 @@ struct PairingFileManagementView: View {
         .onAppear {
             viewModel.refresh()
         }
-        #if !os(tvOS)
-        .fileImporter(
-            isPresented: $viewModel.showFileImporter,
-            allowedContentTypes: viewModel.allowedPairingTypes
-        ) { result in
-            viewModel.handleImportResult(result)
-        }
-        #endif
         .alert(item: $viewModel.activeAlert) { alert in
             switch alert {
             case .deleteConfirmation(let proto):
