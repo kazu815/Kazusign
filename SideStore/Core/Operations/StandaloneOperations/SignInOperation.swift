@@ -268,13 +268,14 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         // 1. Resolve Certificate (Custom vs Developer Portal)
         self.verboseLog("[SignInOperation] Resolving signing certificate...")
         let resolvedCertificate: ALTCertificate?
-        if let certificate = try await SignInTimeout.run(
+        let certificate = try await SignInTimeout.run(
             seconds: 90,
             label: "certificate provisioning",
             pauseWhile: { [weak self] in self?.handlerIsWaitingForUser ?? false }
         ) {
             try await self.certificateFlow.resolveCertificate(for: team)
-        } {
+        }
+        if let certificate {
             self.debugLog("[SignInOperation] Resolved signing certificate (serial: \(certificate.serialNumber)).")
             resolvedCertificate = certificate
         } else {
@@ -286,13 +287,14 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         // 2. Register Current Device
         if !self.skipDeviceRegistration {
             self.verboseLog("[SignInOperation] Registering current device...")
-            if let device = try await SignInTimeout.run(
+            let device = try await SignInTimeout.run(
                 seconds: 60,
                 label: "device registration",
                 pauseWhile: { [weak self] in self?.handlerIsWaitingForUser ?? false }
             ) {
                 try await self.deviceRegistrationFlow.registerCurrentDevice(for: team)
-            } {
+            }
+            if let device {
                 self.debugLog("[SignInOperation] Registered current device UDID: \(device.identifier).")
                 reportProgress(stepWeight * 3)
             } else {
