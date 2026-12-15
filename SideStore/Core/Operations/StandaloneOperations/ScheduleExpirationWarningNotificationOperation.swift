@@ -30,18 +30,30 @@ final class ScheduleExpirationWarningNotificationOperation: BaseStandaloneOperat
         let center = UNUserNotificationCenter.current()
         let now = Date()
         var expirationDate = Date()
+        var appName = "アプリ"
+        var bundleIdentifier = ""
         self.setProgress(30)
         installedApp.managedObjectContext?.performAndWait {
             expirationDate = installedApp.expirationDate
+            appName = installedApp.name
+            bundleIdentifier = installedApp.bundleIdentifier
         }
+        let isSelf = bundleIdentifier == StoreApp.altstoreAppID
+        // Per-app identifiers so warnings for different apps do not
+        // overwrite each other; KazuSign itself keeps the legacy ID.
+        let identifierPrefix = isSelf
+            ? AppManager.expirationWarningNotificationID
+            : "\(AppManager.expirationWarningNotificationID).\(bundleIdentifier)"
 
         let milestones: [(id: String, timeBeforeExp: TimeInterval, title: String, body: String)] = [
-            ("24h", 24 * 60 * 60, "KazuSign Expiring Soon", "KazuSign will expire in 24 hours. Open the app and refresh it to prevent it from expiring."),
-            ("6h",   6 * 60 * 60, "KazuSign Expiring Extremely Soon", "KazuSign will expire in 6 hours! Refresh now to prevent expiration."),
-            ("0h",   0,           "KazuSign Expired", "KazuSign has expired. Please refresh or reinstall the app.")
+            ("24h", 24 * 60 * 60, "「\(appName)」の期限が近づいています", "24時間以内に署名が切れます。Wi-FiとWireGuard（Loopback）をオンにして、KazuSignで更新してください。"),
+            ("6h",   6 * 60 * 60, "「\(appName)」の期限まで6時間です", "今すぐWi-FiとWireGuard（Loopback）をオンにして、KazuSignで更新してください。"),
+            ("0h",   0,           "「\(appName)」の署名が切れました", isSelf
+                ? "KazuSign自体が期限切れのため起動できません。PCのSideloadlyで、自分のApple IDを使って入れ直してください。"
+                : "KazuSignを開いて更新してください。更新できない場合は入れ直してください。")
         ]
 
-        let allIdentifiers = milestones.map { "\(AppManager.expirationWarningNotificationID).\($0.id)" }
+        let allIdentifiers = milestones.map { "\(identifierPrefix).\($0.id)" }
         self.setProgress(50)
         center.removePendingNotificationRequests(withIdentifiers: allIdentifiers)
 
@@ -57,19 +69,28 @@ final class ScheduleExpirationWarningNotificationOperation: BaseStandaloneOperat
                 self.setProgress(percent)
             }
             
-            let identifier = "\(AppManager.expirationWarningNotificationID).\(milestone.id)"
+            let identifier = "\(identifierPrefix).\(milestone.id)"
             let targetDate = expirationDate.addingTimeInterval(-milestone.timeBeforeExp)
             let triggerInterval = targetDate.timeIntervalSince(now)
 
-            // Skip milestones that are already in the past
-            guard triggerInterval > 0 else { continue }
+            // Past milestones are skipped, except the expiry moment
+            // itself: if it just passed, notify immediately instead of
+            // staying silent (previously all three were skipped).
+            let effectiveInterval: TimeInterval
+            if triggerInterval > 0 {
+                effectiveInterval = triggerInterval
+            } else if milestone.id == "0h", triggerInterval > -60 * 60 {
+                effectiveInterval = 1
+            } else {
+                continue
+            }
 
             let content = UNMutableNotificationContent()
-            content.title = NSLocalizedString(milestone.title, comment: "")
-            content.body = NSLocalizedString(milestone.body, comment: "")
+            content.title = milestone.title
+            content.body = milestone.body
             content.sound = .default
 
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: triggerInterval, repeats: false)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: effectiveInterval, repeats: false)
             let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
 
             do {

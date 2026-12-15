@@ -960,7 +960,10 @@ private extension MyAppsViewController
     #if !os(tvOS)
     private func presentDocumentPicker()
     {
-        let supportedTypes = UTType.types(tag: "ipa", tagClass: .filenameExtension, conformingTo: nil)
+        var supportedTypes = UTType.types(tag: "ipa", tagClass: .filenameExtension, conformingTo: nil)
+        if supportedTypes.isEmpty {
+            supportedTypes = [UTType.ipa, .data]
+        }
         
         let documentPickerViewController = UIDocumentPickerViewController(forOpeningContentTypes: supportedTypes, asCopy: true)
         documentPickerViewController.delegate = self
@@ -1393,9 +1396,9 @@ private extension MyAppsViewController
         guard installedApp.isActive else { return }
         
         let appName = installedApp.name
-        let title = String(format: NSLocalizedString("Delete “%@”?", comment: ""), appName)
+        let title = String(format: "「%@」を削除しますか？", appName)
         
-        let message = String(format: NSLocalizedString("This will remove “%@” from KazuSign and erase any backup data for this app.", comment: ""), appName)
+        let message = String(format: "「%@」がKazuSignから削除され、このアプリのバックアップデータも消えます。", appName)
         
         let contentVC = DeleteAppAlertViewController()
         
@@ -1407,10 +1410,10 @@ private extension MyAppsViewController
         
         alertController.setValue(contentVC, forKey: "contentViewController")
         
-        let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel, handler: nil)
+        let cancelAction = UIAlertAction(title: "キャンセル", style: .cancel, handler: nil)
         
         let actionTitleForState: (Bool) -> String = { isChecked in
-            isChecked ? NSLocalizedString("Delete", comment: "") : NSLocalizedString("Remove", comment: "")
+            isChecked ? "削除" : "取り除く"
         }
         
         let confirmAction = UIAlertAction(title: actionTitleForState(contentVC.isChecked), style: .destructive) { [weak self] _ in
@@ -1474,21 +1477,21 @@ private extension MyAppsViewController
     
     func remove(_ installedApp: InstalledApp)
     {
-        let title = String(format: NSLocalizedString("Remove “%@” from KazuSign?", comment: ""), installedApp.name)
+        let title = String(format: "「%@」をKazuSignから取り除きますか？", installedApp.name)
         let message: String
         
         if UserDefaults.standard.isLegacyDeactivationSupported
         {
-            message = NSLocalizedString("You must also delete it from the home screen to fully uninstall the app.", comment: "")
+            message = "完全に削除するには、ホーム画面からもアプリを削除してください。"
         }
         else
         {
-            message = NSLocalizedString("This will also erase any backup data for this app.", comment: "")
+            message = "このアプリのバックアップデータも消えます。"
         }
 
         let alertController = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alertController.addAction(.cancel)
-        alertController.addAction(UIAlertAction(title: NSLocalizedString("Remove", comment: ""), style: .destructive, handler: { (action) in
+        alertController.addAction(UIAlertAction(title: "取り除く", style: .destructive, handler: { (action) in
             AppManager.shared.removeDeactivatedApp(installedApp) { (result) in
                 switch result
                 {
@@ -1508,13 +1511,13 @@ private extension MyAppsViewController
     {
         debugLog("[UI] User clicked 'Back Up' for app: \(installedApp.bundleIdentifier)")
         Task { @MainActor in
-            let title = NSLocalizedString("Start Backup?", comment: "")
-            let message = NSLocalizedString("This will replace any previous backups. Please leave KazuSign open until the backup is complete.", comment: "")
+            let title = "バックアップを開始しますか？"
+            let message = "前回のバックアップは置き換えられます。完了するまでKazuSignを開いたままにしてください。"
 
             let alertController = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
             alertController.addAction(.cancel)
             
-            let actionTitle = String(format: NSLocalizedString("Back Up %@", comment: ""), installedApp.name)
+            let actionTitle = String(format: "%@をバックアップ", installedApp.name)
             alertController.addAction(UIAlertAction(title: actionTitle, style: .default, handler: { (action) in
                 debugLog("[UI] User confirmed backup dialog for app: \(installedApp.bundleIdentifier). Triggering AppManager.shared.backup.")
                 AppManager.shared.backup(installedApp, presentingViewController: self) { (result) in
@@ -1556,11 +1559,12 @@ private extension MyAppsViewController
             var toast: ToastView
             switch(result){
             case .failure(let error):
+                // Cancelling the picker is not an error.
+                if error is CancellationError { return }
                 toast = ToastView(error: error, opensLog: false)
-                break
             case .success:
-                toast = ToastView(text: "Import Backup successful for \(installedApp.name)",
-                                  detailText: "Use 'Restore Backup' option to restore data from this imported backup")
+                toast = ToastView(text: "\(installedApp.name) のバックアップを読み込みました",
+                                  detailText: "「バックアップを復元」からデータを復元できます")
             }
             DispatchQueue.main.async {
                 toast.show(in: self)
@@ -1568,40 +1572,75 @@ private extension MyAppsViewController
         }
     }
     
-    private func getPreviousBackupURL(_ installedApp: InstalledApp) -> URL
+    private func getPreviousBackupURL(_ installedApp: InstalledApp) -> URL?
     {
-        let backupURL = FileManager.default.backupDirectoryURL(for: installedApp)!
-        let backupBakURL = ImportExport.getPreviousBackupURL(backupURL)
-        return backupBakURL
+        guard let backupURL = FileManager.default.backupDirectoryURL(for: installedApp) else { return nil }
+        return ImportExport.getPreviousBackupURL(backupURL)
     }
     
     func restorePreviousBackup(for installedApp: InstalledApp){
-        let backupURL = FileManager.default.backupDirectoryURL(for: installedApp)!
-        let backupBakURL = ImportExport.getPreviousBackupURL(backupURL)
-        
-        // backupBakURL is expected to exist at this point, this needs to be ensured by caller logic
-        // or invoke this action only when backupBakURL exists
-        
-        // delete the current backup
-        if(FileManager.default.fileExists(atPath: backupURL.path)){
-            try! FileManager.default.removeItem(at: backupURL)
+        guard let backupURL = FileManager.default.backupDirectoryURL(for: installedApp) else {
+            ToastView(text: "バックアップ先が見つかりませんでした", detailText: nil).show(in: self)
+            return
         }
-        
-        // restore the previously saved backup as current backup
-        // (don't delete the N-1 backup yet so copy instead of move)
-        try! FileManager.default.copyItem(at: backupBakURL, to: backupURL)
-        
-        //perform restore of data from the backup
-        restore(installedApp)
+        let backupBakURL = ImportExport.getPreviousBackupURL(backupURL)
+        guard FileManager.default.fileExists(atPath: backupBakURL.path) else {
+            ToastView(text: "前回のバックアップがありません", detailText: nil).show(in: self)
+            return
+        }
+
+        // Confirm first: previously the current backup was deleted and
+        // replaced before restore() showed its confirmation, so tapping
+        // Cancel still destroyed the current backup.
+        let alertController = UIAlertController(
+            title: "前回のバックアップに戻しますか？",
+            message: "現在のバックアップは前回のバックアップで置き換えられ、\(installedApp.name) のデータも復元されます。この操作は取り消せません。",
+            preferredStyle: .alert
+        )
+        alertController.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alertController.addAction(UIAlertAction(title: "戻す", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            do {
+                if FileManager.default.fileExists(atPath: backupURL.path) {
+                    try FileManager.default.removeItem(at: backupURL)
+                }
+                // Don't delete the N-1 backup yet, so copy instead of move.
+                try FileManager.default.copyItem(at: backupBakURL, to: backupURL)
+            } catch {
+                ToastView(error: error, opensLog: true).show(in: self)
+                return
+            }
+            self.restore(installedApp, skipConfirmation: true)
+        })
+        self.present(alertController, animated: true)
     }
     
-    func restore(_ installedApp: InstalledApp)
+    func restore(_ installedApp: InstalledApp, skipConfirmation: Bool = false)
     {
         Task { @MainActor in
-            let message = String(format: NSLocalizedString("This will replace all data you currently have in %@.", comment: ""), installedApp.name)
-            let alertController = UIAlertController(title: NSLocalizedString("Are you sure you want to restore this backup?", comment: ""), message: message, preferredStyle: .actionSheet)
+            if skipConfirmation {
+                AppManager.shared.restore(installedApp, presentingViewController: self) { (result) in
+                    do
+                    {
+                        let app = try result.get()
+                        try? app.managedObjectContext?.save()
+                    }
+                    catch is CancellationError
+                    {
+                        // Ignore
+                    }
+                    catch
+                    {
+                        ToastView(error: error, opensLog: true).show(in: self)
+                    }
+                }
+                self.collectionView.reloadSections([Section.activeApps.rawValue])
+                return
+            }
+            let message = String(format: "%@ の現在のデータはすべて置き換えられます。", installedApp.name)
+            let alertController = UIAlertController(title: "このバックアップを復元しますか？", message: message, preferredStyle: .actionSheet)
             alertController.addAction(.cancel)
-            alertController.addAction(UIAlertAction(title: NSLocalizedString("Restore Backup", comment: ""), style: .destructive, handler: { (action) in
+            alertController.addAction(UIAlertAction(title: "バックアップを復元", style: .destructive, handler: { (action) in
                 AppManager.shared.restore(installedApp, presentingViewController: self) { (result) in
                     do
                     {
@@ -1636,7 +1675,11 @@ private extension MyAppsViewController
     
     func exportBackup(for installedApp: InstalledApp, asZip: Bool = false)
     {
-        guard let backupURL = FileManager.default.backupDirectoryURL(for: installedApp) else { return }
+        guard let backupURL = FileManager.default.backupDirectoryURL(for: installedApp),
+              FileManager.default.fileExists(atPath: backupURL.path) else {
+            ToastView(text: "書き出せるバックアップがありません", detailText: nil).show(in: self)
+            return
+        }
         
         #if !os(tvOS)
         let exportURL: URL
@@ -1667,12 +1710,12 @@ private extension MyAppsViewController
     func deleteBackup(for installedApp: InstalledApp)
     {
         let alertController = UIAlertController(
-            title: String(format: NSLocalizedString("Delete Backup for “%@”?", comment: ""), installedApp.name),
-            message: NSLocalizedString("Are you sure you want to delete the backup for this app? This action cannot be undone.", comment: ""),
+            title: String(format: "「%@」のバックアップを削除しますか？", installedApp.name),
+            message: "このアプリのバックアップを削除します。この操作は取り消せません。",
             preferredStyle: .alert
         )
         alertController.addAction(UIAlertAction(title: UIAlertAction.cancel.title, style: UIAlertAction.cancel.style))
-        alertController.addAction(UIAlertAction(title: NSLocalizedString("Delete Backup", comment: ""), style: .destructive) { [weak self] _ in
+        alertController.addAction(UIAlertAction(title: "バックアップを削除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             do
             {
@@ -1703,6 +1746,11 @@ private extension MyAppsViewController
         let imagePicker = UIImagePickerController()
         imagePicker.delegate = self
         imagePicker.allowsEditing = true
+        if let popover = imagePicker.popoverPresentationController {
+            popover.sourceView = self.view
+            popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
         self.present(imagePicker, animated: true, completion: nil)
         #else
         TVWebFileTransferManager.shared.startImport(
@@ -2223,7 +2271,8 @@ extension MyAppsViewController
         }
         
         // have an option to restore the n-1 backup
-        if FileManager.default.fileExists(atPath: getPreviousBackupURL(installedApp).path){
+        if let previousBackupURL = getPreviousBackupURL(installedApp),
+           FileManager.default.fileExists(atPath: previousBackupURL.path) {
             backupSubmenuActions.append(restorePreviousBackupAction)
         }
         
@@ -2811,10 +2860,15 @@ extension MyAppsViewController: UIDocumentPickerDelegate
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL])
     {
         guard let fileURL = urls.first else { return }
-        
-        InstallAppDialog.present(ipaURL: fileURL, from: self) { [weak self] in
+
+        // The picker is still dismissing here; presenting immediately
+        // can silently lose the confirmation dialog.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            InstallAppDialog.present(ipaURL: fileURL, from: self) { [weak self] in
             self?.sideloadApp(at: fileURL) { (result) in
                 debugLog("Sideloaded app at \(fileURL) with result: \(result)")
+                }
             }
         }
     }

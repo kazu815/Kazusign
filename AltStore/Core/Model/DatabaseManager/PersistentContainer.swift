@@ -16,11 +16,11 @@ public enum DatabaseError: LocalizedError, CustomNSError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .databaseDowngradeDetected:
-            return NSLocalizedString("Database Downgrade Detected", comment: "")
+            return "データベースのバージョンが新しすぎます"
         case .migrationFailed:
-            return NSLocalizedString("Database Migration Failed", comment: "")
+            return "データベースの移行に失敗しました"
         case .missingAppGroup:
-            return NSLocalizedString("App Group Container Inaccessible", comment: "")
+            return "共有コンテナにアクセスできません"
         }
     }
     
@@ -51,11 +51,8 @@ public enum DatabaseError: LocalizedError, CustomNSError, Sendable, Equatable {
 
 open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     open var isMigrationRequired: Bool {
-        #if !os(tvOS)
-        guard FileManager.default.altstoreSharedDirectory != nil else {
-            return false
-        }
-        #endif
+        // Check the actual store location (which may be the private
+        // fallback when there is no App Group), not just the shared one.
         for description in self.persistentStoreDescriptions {
             guard let url = description.url,
                   let metadata = try? NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: description.type, at: url, options: description.options) else {
@@ -92,8 +89,12 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     }
     
     public init(name: String, bundle: Bundle) {
-        let models = [bundle]
-        let managedObjectModel = NSManagedObjectModel.mergedModel(from: models)!
+        // Never force-unwrap the model: a bundle without the .momd (e.g. an
+        // externally re-signed copy) must degrade to a load error with a
+        // recovery alert, not crash before any UI appears.
+        let managedObjectModel = NSManagedObjectModel.mergedModel(from: [bundle])
+            ?? NSManagedObjectModel.mergedModel(from: Bundle.allBundles)
+            ?? NSManagedObjectModel()
         super.init(name: name, managedObjectModel: managedObjectModel)
         initialize()
     }
@@ -122,6 +123,19 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
         // KazuSign: no App Group entitlement is not fatal;
         // defaultDirectoryURL() falls back to private storage. See above.
 
+        if self.persistentStoreDescriptions.isEmpty {
+            // Without a description the load callback below would never
+            // fire and launch would hang on the splash screen forever.
+            let url = Self.defaultDirectoryURL().appendingPathComponent(AppConstants.Database.fileName)
+            let description = NSPersistentStoreDescription(url: url)
+            description.shouldAddStoreAsynchronously = false
+            description.shouldMigrateStoreAutomatically = true
+            description.shouldInferMappingModelAutomatically = true
+            self.persistentStoreDescriptions = [description]
+        }
+
+        adoptExistingDatabaseFileIfNeeded()
+
         for description in self.persistentStoreDescriptions {
             guard let url = description.url,
                   let metadata = try? NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: description.type, at: url, options: description.options) else {
@@ -137,15 +151,82 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
             }
         }
         
+        // The completion handler fires once per store description; resume
+        // exactly once (first error wins, otherwise after the last store),
+        // and never leak the continuation if self goes away mid-load.
+        let descriptionCount = self.persistentStoreDescriptions.count
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let lock = NSLock()
+            var remaining = descriptionCount
+            var didResume = false
             super.loadPersistentStores { [weak self] description, error in
-                guard let self = self else { return }
+                lock.lock()
+                if didResume {
+                    lock.unlock()
+                    return
+                }
                 if let error = error {
+                    didResume = true
+                    lock.unlock()
                     continuation.resume(throwing: error)
                     return
                 }
-                self.configure(self.viewContext, parent: nil)
+                remaining -= 1
+                let isLast = remaining <= 0
+                if isLast { didResume = true }
+                lock.unlock()
+                guard isLast else { return }
+                if let self {
+                    self.configure(self.viewContext, parent: nil)
+                }
                 continuation.resume(returning: ())
+            }
+        }
+    }
+
+    /// If the store file is missing at its expected location but an
+    /// existing database is sitting in the other location (App Group vs
+    /// private fallback, after a re-sign changes entitlements) or under
+    /// the legacy file name, adopt it instead of silently starting with
+    /// an empty database. Runs before load, so it cannot race the
+    /// maintenance rename the way a separate startup task could.
+    private func adoptExistingDatabaseFileIfNeeded() {
+        guard let targetURL = self.persistentStoreDescriptions.first?.url,
+              !FileManager.default.fileExists(atPath: targetURL.path) else { return }
+
+        var candidateDirectories = [targetURL.deletingLastPathComponent()]
+        if let shared = FileManager.default.altstoreSharedDirectory {
+            candidateDirectories.append(shared.appendingPathComponent("Database"))
+        }
+        candidateDirectories.append(FileManager.default.applicationSupportDirectory.appendingPathComponent("Database"))
+
+        let candidateNames = [AppConstants.Database.fileName, AppConstants.Database.legacyFileName]
+        for directory in candidateDirectories {
+            for name in candidateNames {
+                let sourceURL = directory.appendingPathComponent(name)
+                guard sourceURL != targetURL,
+                      FileManager.default.fileExists(atPath: sourceURL.path) else { continue }
+                do {
+                    try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil)
+                    for suffix in ["", "-wal", "-shm", "-journal"] {
+                        let source = URL(fileURLWithPath: sourceURL.path + suffix)
+                        let destination = URL(fileURLWithPath: targetURL.path + suffix)
+                        if FileManager.default.fileExists(atPath: source.path),
+                           !FileManager.default.fileExists(atPath: destination.path) {
+                            try FileManager.default.copyItem(at: source, to: destination)
+                        }
+                    }
+                    debugLog("[PersistentContainer] Adopted existing database from \(sourceURL.path)")
+                    return
+                } catch {
+                    debugLog("[PersistentContainer] Failed to adopt database from \(sourceURL.path): \(error)")
+                    // Remove a partial copy so load does not open a
+                    // truncated store; a fresh database is safer.
+                    for suffix in ["", "-wal", "-shm", "-journal"] {
+                        try? FileManager.default.removeItem(at: URL(fileURLWithPath: targetURL.path + suffix))
+                    }
+                    return
+                }
             }
         }
     }
@@ -153,14 +234,14 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
     private func validateMigrationCompatibility(metadata: [String: Any], configuration: String?) throws {
         guard let sourceModel = NSManagedObjectModel.mergedModel(from: Bundle.allBundles, forStoreMetadata: metadata) else {
             throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("The database on disk was created with a newer version of KazuSign. Downgrading the database schema is not supported. Please update KazuSign or reset your database.", comment: "")
+                reason: "保存されているデータベースは、より新しいKazuSignで作られたものです。古いバージョンでは開けません。KazuSignを更新するか、データベースをリセットしてください。"
             )
         }
-        
+
         var mappingModel: NSMappingModel?
         guard self.progressiveMigrationManager(forSourceModel: sourceModel, destinationModel: self.managedObjectModel, configuration: configuration, mappingModel: &mappingModel) != nil, mappingModel != nil else {
-            throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("No valid migration path exists to downgrade this database. Please update KazuSign or reset your database.", comment: "")
+            throw DatabaseError.migrationFailed(
+                reason: "データベースを現在の形式へ移行する方法が見つかりませんでした。KazuSignを更新するか、データベースをリセットしてください。"
             )
         }
     }
@@ -212,9 +293,14 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
         }.value
     }
     
-    private func _progressivelyMigratePersistentStore(to model: NSManagedObjectModel, configuration: String?) throws {
+    private func _progressivelyMigratePersistentStore(to model: NSManagedObjectModel, configuration: String?, depth: Int = 0) throws {
+        // A mapping step that does not change the model version would
+        // otherwise recurse forever and crash during launch.
+        guard depth < 20 else {
+            throw DatabaseError.migrationFailed(reason: "データベースの移行が終わりませんでした。空き容量を確認して再試行するか、データベースをリセットしてください。")
+        }
         guard let description = self.persistentStoreDescriptions.first, let url = description.url else {
-            throw DatabaseError.migrationFailed(reason: "Unable to find a persistent store.")
+            throw DatabaseError.migrationFailed(reason: "データベースファイルが見つかりませんでした。再試行するか、データベースをリセットしてください。")
         }
         
         let sourceMetadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: description.type, at: url, options: description.options)
@@ -225,31 +311,40 @@ open class PersistentContainer: NSPersistentContainer, @unchecked Sendable {
         
         guard let sourceModel = NSManagedObjectModel.mergedModel(from: Bundle.allBundles, forStoreMetadata: sourceMetadata) else {
             throw DatabaseError.databaseDowngradeDetected(
-                reason: NSLocalizedString("The database on disk was created with a newer version of KazuSign. Downgrading the database schema is not supported. Please update KazuSign or reset your database.", comment: "")
+                reason: "保存されているデータベースは、より新しいKazuSignで作られたものです。古いバージョンでは開けません。KazuSignを更新するか、データベースをリセットしてください。"
             )
         }
-        
+
         var mappingModel: NSMappingModel?
         guard let migrationManager = self.progressiveMigrationManager(forSourceModel: sourceModel, destinationModel: model, configuration: configuration, mappingModel: &mappingModel), let finalMappingModel = mappingModel else {
             throw DatabaseError.migrationFailed(
-                reason: NSLocalizedString("Unable to find a valid migration path for the database.", comment: "")
+                reason: "データベースを現在の形式へ移行する方法が見つかりませんでした。KazuSignを更新するか、データベースをリセットしてください。"
             )
         }
-        
+
         let temporaryFilename = UUID().uuidString + "." + url.pathExtension
         let temporaryDestinationURL = FileManager.default.temporaryDirectory.appendingPathComponent(temporaryFilename)
-        
-        try migrationManager.migrateStore(from: url, sourceType: description.type, options: description.options, with: finalMappingModel, toDestinationURL: temporaryDestinationURL, destinationType: description.type, destinationOptions: description.options)
-        
-        try self.persistentStoreCoordinator.replacePersistentStore(at: url, destinationOptions: description.options, withPersistentStoreFrom: temporaryDestinationURL, sourceOptions: description.options, ofType: description.type)
-        
+
+        do {
+            try migrationManager.migrateStore(from: url, sourceType: description.type, options: description.options, with: finalMappingModel, toDestinationURL: temporaryDestinationURL, destinationType: description.type, destinationOptions: description.options)
+
+            try self.persistentStoreCoordinator.replacePersistentStore(at: url, destinationOptions: description.options, withPersistentStoreFrom: temporaryDestinationURL, sourceOptions: description.options, ofType: description.type)
+        } catch {
+            // Clean up the partial temporary store so retries do not pile
+            // up files or trip over a half-written migration.
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                try? FileManager.default.removeItem(at: URL(fileURLWithPath: temporaryDestinationURL.path + suffix))
+            }
+            throw error
+        }
+
         do {
             try self.persistentStoreCoordinator.destroyPersistentStore(at: temporaryDestinationURL, ofType: description.type, options: description.options)
         } catch {
             debugLog("Error destroying temporary store: \(error)")
         }
-        
-        try self._progressivelyMigratePersistentStore(to: model, configuration: configuration)
+
+        try self._progressivelyMigratePersistentStore(to: model, configuration: configuration, depth: depth + 1)
     }
     
     private func progressiveMigrationManager(forSourceModel sourceModel: NSManagedObjectModel, destinationModel: NSManagedObjectModel, configuration: String?, mappingModel: inout NSMappingModel?) -> NSMigrationManager? {

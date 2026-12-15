@@ -160,7 +160,12 @@ final class AccountVerificationRow: InsetGroupTableViewCell {
 
 extension AccountVerificationRow {
     static func verifyStatus(for team: ALTTeam) async -> Status {
-        let hasActiveCert = CertificateManager.shared.activeCertificate != nil || (try? CertificateManager.shared.loadActiveCertificate()) != nil
+        // An expired certificate must not count as "completed".
+        let activeCert = CertificateManager.shared.activeCertificate?.certificate
+            ?? (try? CertificateManager.shared.loadActiveCertificate())?.certificate
+        let certExpiry = activeCert?.x509.expiryDate
+        let hasActiveCert = activeCert != nil
+            && (certExpiry == nil || certExpiry == Date.distantPast || certExpiry! > Date())
         let certMissing = !hasActiveCert
         let isDeviceRegistered = UserDefaults.standard.isDeviceRegistered
         
@@ -226,7 +231,11 @@ extension AccountVerificationRow {
         }
         
         guard confirmed else { return }
-        
+
+        // Let the confirmation alert finish dismissing; presenting the
+        // progress alert immediately can be dropped by UIKit and hang.
+        try? await Task.sleep(nanoseconds: 450_000_000)
+
         let initialDescription = deviceUnregistered
             ? NSLocalizedString("Registering device…", comment: "")
             : NSLocalizedString("Provisioning signing certificate…", comment: "")
@@ -265,6 +274,7 @@ extension AccountVerificationRow {
         
         let handler = SignInFlowHandler(presentingViewController: presentingViewController)
         handler.showsDoItLater = true
+        var pendingError: Error?
         
         do {
             if deviceUnregistered {
@@ -282,11 +292,28 @@ extension AccountVerificationRow {
             }
         } catch {
             verboseLog("[AccountVerificationRow] resolvePendingActions error: \(error)")
+            pendingError = error
         }
-        
+
         await withCheckedContinuation { continuation in
             progressAlert.dismiss(animated: true) {
                 continuation.resume()
+            }
+        }
+
+        if let pendingError, !(pendingError is CancellationError) {
+            // Previously this failure was only logged; the user saw
+            // the spinner vanish with no explanation.
+            await withCheckedContinuation { continuation in
+                let alert = UIAlertController(
+                    title: "設定を完了できませんでした",
+                    message: pendingError.localizedDescription,
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                    continuation.resume()
+                })
+                presentingViewController.present(alert, animated: true)
             }
         }
         

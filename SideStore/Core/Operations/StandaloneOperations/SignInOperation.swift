@@ -21,6 +21,30 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     
     private var appleIDEmailAddress: String?
     private var requiresPostAuthFlow = false
+    // KazuSign: credentials are stored before team/certificate setup
+    // (the portal proxy reads them), so remember the previous values to
+    // roll back a half-finished sign-in instead of leaving the app
+    // "signed in" with no active team.
+    private var previousCredentials: (email: String?, password: String?, adsid: String?, token: String?)?
+    private var didStoreCredentials = false
+    private var didSaveTeam = false
+    // KazuSign: invalidates a timed-out authentication attempt so its
+    // late completion can't store credentials or pop a 2FA prompt
+    // after the user has already retried.
+    private let authGenerationLock = NSLock()
+    private var authGeneration = 0
+    private func nextAuthGeneration() -> Int {
+        authGenerationLock.lock(); defer { authGenerationLock.unlock() }
+        authGeneration += 1
+        return authGeneration
+    }
+    private func isCurrentAuthGeneration(_ generation: Int) -> Bool {
+        authGenerationLock.lock(); defer { authGenerationLock.unlock() }
+        return authGeneration == generation
+    }
+    private var handlerIsWaitingForUser: Bool {
+        (self.signInHandler as? SignInFlowHandler)?.isWaitingForUserInput ?? false
+    }
     
     let signInHandler: SignInHandler
     let anisetteServerHandler: AnisetteServerHandler
@@ -62,8 +86,9 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         """)
     }
 
-    private func getAnisetteData() async throws -> ALTAnisetteData {
-        try await AnisetteProvider.fetch(handler: self.anisetteServerHandler)
+    private func getAnisetteData(forceFreshIdentity: Bool = false) async throws -> ALTAnisetteData {
+        try await AnisetteProvider.fetch(handler: self.anisetteServerHandler,
+                                         forceFreshIdentity: forceFreshIdentity)
     }
     
     // Main Pipeline Execution
@@ -76,6 +101,13 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         }
         try await super.executePreconditionCheck(parentProgress: parentProgress)
 
+        self.previousCredentials = (
+            email: AuthManager.shared.currentAppleID,
+            password: AuthManager.shared.password,
+            adsid: AuthManager.shared.adsid,
+            token: AuthManager.shared.xcodeToken
+        )
+
         do {
             let authResult = try await self.startAuthentication { [weak self] progress in
                 self?.setProgress(progress)
@@ -86,10 +118,21 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
             return authResult
         } catch {
             self.debugLog("[SignInOperation] execute caught error during authentication: \(error). Cleaning up...")
-            if !AuthManager.shared.hasStoredPassword &&
-               !AuthManager.shared.hasStoredXcodeToken
-            {
-                await AuthManager.shared.signOut()
+            if self.didStoreCredentials && !self.didSaveTeam {
+                // Roll back the half-finished sign-in. (Previously this
+                // only signed out when no password was stored, but the
+                // password is stored before team setup, so a failure
+                // there left a signed-in-but-teamless state; and a plain
+                // cancel before storing anything wiped the certificate.)
+                if let previous = self.previousCredentials,
+                   previous.email != nil || previous.password != nil || previous.token != nil {
+                    AuthManager.shared.currentAppleID = previous.email
+                    AuthManager.shared.password = previous.password
+                    AuthManager.shared.adsid = previous.adsid
+                    AuthManager.shared.xcodeToken = previous.token
+                } else {
+                    await AuthManager.shared.signOut()
+                }
             }
             try? await self.finalizeAuthentication(result: .failure(error))
             throw error
@@ -107,6 +150,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         // Resolve Team & Save State
         let team = try await self.fetchTeam(for: account, session: session)
         try await self.saveTeamAndAccount(team, makeActive: true)
+        self.didSaveTeam = true
         reportProgress(stepWeight * 2)
 
         let authResult = try await self.provision(
@@ -144,29 +188,71 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
-        
-        let anisetteData = try await self.getAnisetteData()
         let handler = self.signInHandler
-        
         let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
 
-        let (account, session) = try await AuthManager.shared.signIn(
-            appleID: appleID,
-            password: password,
-            anisetteData: anisetteData,
-            xcodeVersion: xcodeVersion,
-            accountRepairHandler: { url, message in
-                await handler.accountRepair(url: url, message: message)
-            },
-            verificationHandler: { request in
-                try await handler.verificationCode(for: request)
+        // KazuSign: anisette data can be fetched fine yet refused by
+        // GrandSlam with HTTP 503 when Apple turns away that identity
+        // kind. Retry once with a freshly provisioned identity
+        // (preferring a different server kind) instead of surfacing
+        // the 503 and making the user start over. A 503 after the
+        // 2FA step would re-prompt for a code on the retry.
+        var attempt = 0
+        var accountSession: (ALTAccount, ALTAppleAPISession)?
+        while true {
+            attempt += 1
+            let anisetteData = try await self.getAnisetteData(forceFreshIdentity: attempt > 1)
+
+            // KazuSign: GrandSlam authentication had no upper bound, so a
+            // hung response (e.g. after the clientInfo change) spun
+            // forever with no error. Cap it; the clock pauses while the
+            // user is answering a 2FA / account-repair prompt.
+            let generation = self.nextAuthGeneration()
+            do {
+                let result = try await SignInTimeout.run(
+                    seconds: 45,
+                    label: "GrandSlam authentication",
+                    pauseWhile: { [weak self] in self?.handlerIsWaitingForUser ?? false }
+                ) {
+                    try await AuthManager.shared.signIn(
+                        appleID: appleID,
+                        password: password,
+                        anisetteData: anisetteData,
+                        xcodeVersion: xcodeVersion,
+                        accountRepairHandler: { [weak self] url, message in
+                            guard self?.isCurrentAuthGeneration(generation) ?? false else { return .cancel }
+                            return await handler.accountRepair(url: url, message: message)
+                        },
+                        verificationHandler: { [weak self] request in
+                            guard self?.isCurrentAuthGeneration(generation) ?? false else { return .cancel }
+                            return try await handler.verificationCode(for: request)
+                        }
+                    )
+                }
+                guard self.isCurrentAuthGeneration(generation) else {
+                    throw OperationError.cancelled
+                }
+                accountSession = result
+                break
+            } catch {
+                // Invalidate this attempt so a late completion is ignored.
+                _ = self.nextAuthGeneration()
+                if attempt == 1, "\(error)".contains("503") {
+                    self.debugLog("[SignInOperation] GrandSlam 503; retrying once with a fresh anisette identity")
+                    continue
+                }
+                throw error
             }
-        )
-        
+        }
+
+        guard let (account, session) = accountSession else {
+            throw OperationError.cancelled
+        }
         AuthManager.shared.adsid = session.dsid
         AuthManager.shared.xcodeToken = session.authToken
         AuthManager.shared.currentAppleID = appleID
         AuthManager.shared.password = password
+        self.didStoreCredentials = true
         
         return (account, session)
     }
@@ -182,7 +268,13 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         // 1. Resolve Certificate (Custom vs Developer Portal)
         self.verboseLog("[SignInOperation] Resolving signing certificate...")
         let resolvedCertificate: ALTCertificate?
-        if let certificate = try await self.certificateFlow.resolveCertificate(for: team) {
+        if let certificate = try await SignInTimeout.run(
+            seconds: 90,
+            label: "certificate provisioning",
+            pauseWhile: { [weak self] in self?.handlerIsWaitingForUser ?? false }
+        ) {
+            try await self.certificateFlow.resolveCertificate(for: team)
+        } {
             self.debugLog("[SignInOperation] Resolved signing certificate (serial: \(certificate.serialNumber)).")
             resolvedCertificate = certificate
         } else {
@@ -194,7 +286,13 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         // 2. Register Current Device
         if !self.skipDeviceRegistration {
             self.verboseLog("[SignInOperation] Registering current device...")
-            if let device = try await self.deviceRegistrationFlow.registerCurrentDevice(for: team) {
+            if let device = try await SignInTimeout.run(
+                seconds: 60,
+                label: "device registration",
+                pauseWhile: { [weak self] in self?.handlerIsWaitingForUser ?? false }
+            ) {
+                try await self.deviceRegistrationFlow.registerCurrentDevice(for: team)
+            } {
                 self.debugLog("[SignInOperation] Registered current device UDID: \(device.identifier).")
                 reportProgress(stepWeight * 3)
             } else {
@@ -328,10 +426,12 @@ private extension SignInOperation {
 
     private func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession) async throws -> ALTTeam {
         self.verboseLog("[SignInOperation] fetchTeam: Requesting teams from Apple...")
-        let teams = try await DeveloperPortalProxy.shared.fetchTeams(for: account)
+        let teams = try await SignInTimeout.run(seconds: 30, label: "fetch teams") {
+            try await DeveloperPortalProxy.shared.fetchTeams(for: account)
+        }
         
         guard !teams.isEmpty else {
-            throw DeveloperPortalError.noTeams
+            throw OperationError.noDeveloperTeam
         }
         
         let selectedTeam: ALTTeam

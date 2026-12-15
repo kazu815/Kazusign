@@ -34,10 +34,33 @@ public class DeveloperPortalProxy {
         if let team { return team }
         return try await AuthManager.shared.getAuthenticatedTeam()
     }
+
+    // KazuSign: translate the common Developer Portal failures (limits,
+    // expired session) into Japanese guidance instead of raw English.
+    private func mappedError(_ error: Error) -> Error {
+        let text = error.localizedDescription.lowercased()
+        if text.contains("maximum number of app id") || text.contains("app id limit")
+            || text.contains("too many app id") || text.contains("7460") {
+            return OperationError.appIDLimitReached(available: 0, required: 1, earliestExpiration: nil)
+        }
+        if text.contains("maximum number of certificate") || text.contains("certificate limit")
+            || text.contains("already have a current") || text.contains("too many certificate") {
+            return OperationError.certificateLimitReached
+        }
+        if text.contains("401") || text.contains("unauthorized")
+            || text.contains("session has expired") || text.contains("invalid session") {
+            return OperationError.notAuthenticated
+        }
+        return error
+    }
     
     public func fetchTeams(for account: ALTAccount) async throws -> [ALTTeam] {
         let session = try await self.getSession()
-        return try await ALTAppleAPI.shared.fetchTeams(for: account, session: session)
+        do {
+            return try await ALTAppleAPI.shared.fetchTeams(for: account, session: session)
+        } catch {
+            throw self.mappedError(error)
+        }
     }
     
     public func fetchCertificates(team: ALTTeam? = nil) async throws -> [ALTX509Certificate] {
@@ -50,7 +73,22 @@ public class DeveloperPortalProxy {
     public func createCertificate(machineName: String, type: CertificateType = .development, team: ALTTeam? = nil) async throws -> ALTCertificate {
         let session = try await self.getSession()
         let team = try await self.getTeam(team)
-        return try await ALTAppleAPI.shared.addCertificate(machineName: machineName, type: type, to: team, session: session)
+        do {
+            return try await ALTAppleAPI.shared.addCertificate(machineName: machineName, type: type, to: team, session: session)
+        } catch {
+            // Apple's limit error text varies; confirm by counting the
+            // existing iOS development certificates for a free team.
+            if team.type == .free,
+               let existing = try? await ALTAppleAPI.shared.fetchCertificates(for: team, session: session),
+               existing.contains(where: {
+                   let name = $0.name.lowercased()
+                   return (name.contains("ios development") || name.contains("iphone developer"))
+                       && $0.expiryDate > Date()
+               }) {
+                throw OperationError.certificateLimitReached
+            }
+            throw self.mappedError(error)
+        }
     }
     
     @discardableResult
@@ -108,7 +146,19 @@ public class DeveloperPortalProxy {
     public func addAppID(name: String, bundleIdentifier: String, team: ALTTeam? = nil) async throws -> ALTAppID {
         let session = try await self.getSession()
         let team = try await self.getTeam(team)
-        return try await ALTAppleAPI.shared.addAppID(withName: name, bundleIdentifier: bundleIdentifier, team: team, session: session)
+        do {
+            return try await ALTAppleAPI.shared.addAppID(withName: name, bundleIdentifier: bundleIdentifier, team: team, session: session)
+        } catch {
+            // Confirm the 10-per-week free limit by counting, since
+            // Apple's error text for it is not stable.
+            if team.type == .free,
+               let existing = try? await ALTAppleAPI.shared.fetchAppIDs(for: team, session: session),
+               existing.count >= Team.maximumFreeAppIDs,
+               !existing.contains(where: { $0.bundleIdentifier.lowercased() == bundleIdentifier.lowercased() }) {
+                throw OperationError.appIDLimitReached(available: 0, required: 1, earliestExpiration: nil)
+            }
+            throw self.mappedError(error)
+        }
     }
 
     @discardableResult

@@ -73,6 +73,7 @@ final class WirelessPairViewModel: ObservableObject {
     @Published var statusText = "Ready to pair"
     @Published var subStatusText = "Tap Start to advertise this device on the local network."
     @Published var pinCode: String? = nil
+    @Published var isPinDialogPresented = false
     @Published var isAdvertising = false
     @Published var pairedDevice: MinimuxerPairedDevice? = nil
     @Published var errorMessage: String? = nil
@@ -105,6 +106,11 @@ final class WirelessPairViewModel: ObservableObject {
         "_remotepairing-pairable-host._tcp"
     ]
     
+    // KazuSign: generation guard so a late completion from a stopped or
+    // superseded session cannot resurrect share sheets / kill a new session.
+    private var sessionGeneration = 0
+    private var timeoutTask: Task<Void, Never>?
+
     private let bonjour = BonjourDiscoveryManager.shared
     private var cancellables = Set<AnyCancellable>()
     private var resolvingTasks: [String: Task<Void, Never>] = [:]
@@ -148,6 +154,7 @@ final class WirelessPairViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 self.pinCode = pin
+                self.isPinDialogPresented = true
                 self.statusText = "Device Connected"
                 self.subStatusText = "Enter the pairing code shown below on your other device settings screen."
             }
@@ -159,7 +166,14 @@ final class WirelessPairViewModel: ObservableObject {
                 guard let self = self else { return }
                 self.pinPromptCallback = submitPin
                 self.enteredPin = ""
-                self.isPinPromptPresented = true
+                // KazuSign: the target sheet may still be dismissing; an
+                // alert presented in that window is dropped and pairing
+                // hangs forever waiting for a PIN nobody can enter.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    guard let self, self.pinPromptCallback != nil else { return }
+                    self.isPinPromptPresented = true
+                }
                 self.statusText = "Enter Pairing PIN"
                 self.subStatusText = "Enter the 6-digit code shown on your Apple TV / device screen."
             }
@@ -167,21 +181,35 @@ final class WirelessPairViewModel: ObservableObject {
     }
     
     func submitEnteredPin() {
-        let pin = enteredPin.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalPin = pin.isEmpty ? "000000" : pin
-        debugLog("[WirelessPairViewModel] submitEnteredPin() sending PIN '\(finalPin)' to gateway")
-        pinPromptCallback?(finalPin)
+        let pin = enteredPin.filter { $0.isNumber }
+        // KazuSign: an empty/short PIN used to submit "000000" and fail
+        // with a raw error. Keep the prompt instead.
+        guard pin.count == 6 else {
+            statusText = "PINは6桁です"
+            subStatusText = "相手の画面に表示された6桁のコードを入力してください。"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard let self, self.pinPromptCallback != nil else { return }
+                self.isPinPromptPresented = true
+            }
+            return
+        }
+        debugLog("[WirelessPairViewModel] submitEnteredPin() sending PIN to gateway")
+        pinPromptCallback?(pin)
         pinPromptCallback = nil
         isPinPromptPresented = false
         enteredPin = ""
     }
-    
+
     func cancelPinPrompt() {
         debugLog("[WirelessPairViewModel] cancelPinPrompt() cancelling PIN prompt")
-        pinPromptCallback?("000000")
+        // KazuSign: cancel must actually cancel, not submit a fake PIN.
         pinPromptCallback = nil
         isPinPromptPresented = false
         enteredPin = ""
+        stopPairing()
+        statusText = "キャンセルしました"
+        subStatusText = "もう一度試す場合は、同じWi-Fiに接続してから開始してください。"
     }
     
     private var discoveryTask: Task<Void, Never>?
@@ -235,6 +263,13 @@ final class WirelessPairViewModel: ObservableObject {
     }
     
     func openClientDialog() {
+        // KazuSign: starting a client session over a running server session
+        // raced both completions against the same state.
+        guard !isAdvertising else {
+            errorMessage = "ペアリング実行中です。先に停止してから、相手への接続を開始してください。"
+            return
+        }
+        errorMessage = nil
         debugLog("[WirelessPairViewModel] openClientDialog() opening client target pairing sheet")
         dialogMode = .client
         selectedOption = .configuredFallback
@@ -294,10 +329,24 @@ final class WirelessPairViewModel: ObservableObject {
         isTargetDialogPresented = false
     }
     
+    var isConfirmSelectionInvalid: Bool {
+        guard dialogMode == .client, case .discovered(let target) = selectedOption else {
+            return false
+        }
+        return (target.ipv4 ?? target.ipv6) == nil
+    }
+
     func confirmSelection() {
         debugLog("[WirelessPairViewModel] confirmSelection() invoked (mode=\(dialogMode.rawValue), option=\(selectedOption))")
+        // KazuSign: an unresolved target used its Bonjour name as an IP and
+        // failed cryptically; keep the dialog open with a visible reason.
+        guard !isConfirmSelectionInvalid else {
+            errorMessage = "この相手のIPアドレスを取得できませんでした。同じWi-Fiか確認して、再検索してください。"
+            return
+        }
+        errorMessage = nil
         dismissDialog()
-        
+
         if dialogMode == .client {
             switch selectedOption {
             case .discovered(let target):
@@ -308,7 +357,7 @@ final class WirelessPairViewModel: ObservableObject {
             case .configuredFallback:
                 let fallback = fallbackConfigEndpoint
                 debugLog("[WirelessPairViewModel] confirmSelection -> Connecting to configured fallback at \(fallback.ip):\(fallback.port)")
-                triggerPairing(targetIp: fallback.ip, targetPort: fallback.port, targetName: "configured_host")
+                triggerPairing(targetIp: fallback.ip, targetPort: fallback.port, targetName: "configured_host", importAsOwnPairing: true)
             }
         } else {
             debugLog("[WirelessPairViewModel] confirmSelection -> Starting server advertising (selectedInterfaceId=\(selectedServerInterfaceId ?? "none"))")
@@ -484,17 +533,109 @@ final class WirelessPairViewModel: ObservableObject {
         }
     }
     
+    // KazuSign: shared success/failure handling with generation guard,
+    // timeout, and (for the configured loopback target) actually importing
+    // the result so setup stops reporting "not configured" after success.
+    private func beginSession(timeoutSeconds: UInt64) -> Int {
+        sessionGeneration += 1
+        let generation = sessionGeneration
+        timeoutTask?.cancel()
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+            guard let self, !Task.isCancelled,
+                  generation == self.sessionGeneration, self.isAdvertising else { return }
+            debugLog("[WirelessPairViewModel] session timed out after \(timeoutSeconds)s")
+            self.sessionGeneration += 1
+            wirelessPairing.stop()
+            self.isAdvertising = false
+            self.pinCode = nil
+            self.isPinDialogPresented = false
+            self.pinPromptCallback = nil
+            self.isPinPromptPresented = false
+            self.serviceID = nil
+            self.port = nil
+            self.statusText = "タイムアウトしました"
+            self.subStatusText = "相手が見つかりませんでした。"
+            self.errorMessage = "同じWi-Fiに接続し、WireGuardアプリで「KazuSign」トンネルがオンか確認して、もう一度試してください。"
+        }
+        return generation
+    }
+
+    private func finishSession(generation: Int) -> Bool {
+        guard generation == sessionGeneration else {
+            debugLog("[WirelessPairViewModel] ignoring stale session completion")
+            return false
+        }
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        isAdvertising = false
+        pinCode = nil
+        isPinDialogPresented = false
+        serviceID = nil
+        port = nil
+        return true
+    }
+
+    private func handlePairingResult(
+        _ result: Result<MinimuxerPairedDevice, Swift.Error>,
+        generation: Int,
+        importAsOwnPairing: Bool
+    ) {
+        guard finishSession(generation: generation) else { return }
+        switch result {
+        case .success(let device):
+            debugLog("[WirelessPairViewModel] pairing SUCCESS with device: name='\(device.name)', model='\(device.model)'")
+            let fileURL = URL(fileURLWithPath: device.pairingFilePath)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            guard ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) > 0 else {
+                statusText = "ペアリングに失敗しました"
+                subStatusText = "ペアリングファイルが保存されませんでした。"
+                errorMessage = "もう一度試してください。直らない場合は、PCでペアリングファイルを作って取り込んでください。"
+                return
+            }
+            pairedDevice = device
+            statusText = "Success!"
+            if importAsOwnPairing,
+               let content = try? String(contentsOf: fileURL, encoding: .utf8),
+               (try? PairingFileManager.shared.savePairingFile(contents: content)) != nil {
+                subStatusText = "ペアリングファイルを保存しました。WireGuardで「KazuSign」トンネルをオンにすると更新できます。"
+                Task {
+                    try? await AppBootManager.shared.startMinimuxer(pairingFile: content)
+                }
+            } else {
+                // Pairing another device (e.g. Apple TV) must not overwrite
+                // this device's own pairing file; offer it via share sheet.
+                subStatusText = "Successfully paired with \(device.name) (\(device.model))!\nPairing file saved to documents."
+            }
+            shareSheetURL = fileURL
+            // KazuSign: presenting the share sheet in the same update that
+            // dismisses the PIN sheet drops the presentation.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard let self, self.shareSheetURL != nil else { return }
+                self.isShareSheetPresented = true
+            }
+        case .failure(let error):
+            debugLog("[WirelessPairViewModel] pairing FAILURE: error='\(error.localizedDescription)'")
+            statusText = "ペアリングに失敗しました"
+            subStatusText = "相手と接続できませんでした。"
+            errorMessage = "同じWi-Fiに接続し、WireGuardアプリで「KazuSign」トンネルがオンか確認して、もう一度試してください。（詳細: \(error.localizedDescription)）"
+        }
+    }
+
     func startPairing() {
         let docsPath = FileManager.default.documentsDirectory.path
         debugLog("[WirelessPairViewModel] startPairing() starting advertisement with base path: '\(docsPath)'")
+        let generation = beginSession(timeoutSeconds: 180)
         isAdvertising = true
         pinCode = nil
+        isPinDialogPresented = false
         errorMessage = nil
         serviceID = nil
         port = nil
         statusText = "Waiting for connection..."
         subStatusText = "Open Remote Pairing on your Apple TV / Vision Pro / host device to discover this server."
-        
+
         wirelessPairing.start(
             outPath: docsPath,
             resolveFileName: { name, model in
@@ -502,61 +643,49 @@ final class WirelessPairViewModel: ObservableObject {
             }
         ) { [weak self] (result: Result<MinimuxerPairedDevice, Swift.Error>) in
             Task { @MainActor in
-                guard let self = self else { return }
-                debugLog("[WirelessPairViewModel] startPairing() completion received: result=\(result), wasAdvertising=\(self.isAdvertising)")
-                guard self.isAdvertising else { return }
-                self.isAdvertising = false
-                self.pinCode = nil
-                self.serviceID = nil
-                self.port = nil
-                
-                switch result {
-                case .success(let device):
-                    debugLog("[WirelessPairViewModel] startPairing() SUCCESS with device: name='\(device.name)', model='\(device.model)'")
-                    self.pairedDevice = device
-                    self.statusText = "Success!"
-                    self.subStatusText = "Successfully paired with \(device.name) (\(device.model))!\nPairing file saved to documents."
-                    self.shareSheetURL = URL(fileURLWithPath: device.pairingFilePath)
-                    self.isShareSheetPresented = true
-                case .failure(let error):
-                    debugLog("[WirelessPairViewModel] startPairing() FAILURE: error='\(error.localizedDescription)'")
-                    self.errorMessage = error.localizedDescription
-                    self.statusText = "Pairing Failed"
-                    self.subStatusText = "An error occurred during pairing."
-                }
+                self?.handlePairingResult(result, generation: generation, importAsOwnPairing: false)
             }
         }
     }
 
     func stopPairing() {
         debugLog("[WirelessPairViewModel] stopPairing() stopping advertisement and tearing down session")
+        sessionGeneration += 1
+        timeoutTask?.cancel()
+        timeoutTask = nil
         wirelessPairing.stop()
-        
+
         isAdvertising = false
         statusText = "Ready to pair"
         subStatusText = "Tap Start to advertise this device on the local network."
         pinCode = nil
+        isPinDialogPresented = false
+        pinPromptCallback = nil
+        isPinPromptPresented = false
         errorMessage = nil
         serviceID = nil
         port = nil
     }
-    
+
     func triggerPairing(
         targetIp: String,
         targetPort: UInt16,
         targetName: String? = nil,
+        importAsOwnPairing: Bool = false,
         completion: ((Result<MinimuxerPairedDevice, Swift.Error>) -> Void)? = nil
     ) {
         let docsPath = FileManager.default.documentsDirectory.path
         debugLog("[WirelessPairViewModel] triggerPairing() initiating handshake to \(targetIp):\(targetPort), base path: '\(docsPath)'")
+        let generation = beginSession(timeoutSeconds: 30)
         isAdvertising = true
         pinCode = nil
+        isPinDialogPresented = false
         errorMessage = nil
         serviceID = nil
         port = nil
         statusText = "Connecting to device..."
         subStatusText = "Initiating pairing handshake on \(targetIp):\(targetPort)..."
-        
+
         wirelessPairing.trigger(
             targetIp: targetIp,
             targetPort: targetPort,
@@ -566,32 +695,19 @@ final class WirelessPairViewModel: ObservableObject {
             }
         ) { [weak self] (result: Result<MinimuxerPairedDevice, Swift.Error>) in
             Task { @MainActor in
-                guard let self = self else { return }
-                debugLog("[WirelessPairViewModel] triggerPairing() completion received: result=\(result)")
-                self.isAdvertising = false
-                self.pinCode = nil
-                self.serviceID = nil
-                self.port = nil
-                
-                switch result {
-                case .success(let device):
-                    debugLog("[WirelessPairViewModel] triggerPairing() SUCCESS with device: name='\(device.name)', model='\(device.model)'")
-                    self.pairedDevice = device
-                    self.statusText = "Success!"
-                    self.subStatusText = "Successfully paired with \(device.name) (\(device.model))!\nPairing file saved to documents."
-                    self.shareSheetURL = URL(fileURLWithPath: device.pairingFilePath)
-                    self.isShareSheetPresented = true
-                case .failure(let error):
-                    debugLog("[WirelessPairViewModel] triggerPairing() FAILURE: error='\(error.localizedDescription)'")
-                    self.errorMessage = error.localizedDescription
-                    self.statusText = "Pairing Failed"
-                    self.subStatusText = "An error occurred during pairing: \(error.localizedDescription)"
-                }
+                self?.handlePairingResult(result, generation: generation, importAsOwnPairing: importAsOwnPairing)
                 completion?(result)
             }
         }
     }
-    
+
+    deinit {
+        // KazuSign: leaving the screen must not leave minimuxer advertising
+        // with no UI able to stop it.
+        wirelessPairing.stop()
+        BonjourDiscoveryManager.shared.stopInstanceSearch()
+    }
+
     nonisolated static func pairingFileName(for deviceName: String? = nil, model: String? = nil) -> String {
         let namePart = deviceName ?? ""
         let modelPart = model ?? ""

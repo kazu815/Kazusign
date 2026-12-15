@@ -34,7 +34,7 @@ struct SplashView: View {
             VStack(spacing: 16) {
                 Spacer()
 
-                Image(uiImage: UIImage(named: "AppIcon") ?? UIImage(named: "AppIcon60x60") ?? UIImage(systemName: "app.fill")!)
+                Image(uiImage: UIImage(named: "AppIcon") ?? UIImage(named: "AppIcon60x60") ?? UIImage(systemName: "app.fill") ?? UIImage())
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 104, height: 104)
@@ -54,6 +54,10 @@ struct SplashView: View {
                     .foregroundColor(.primary)
 
                 Spacer()
+
+                // Always show activity: a static splash looks like a hang
+                // while a database migration is running.
+                ProgressView()
 
                 if !viewModel.status.isEmpty {
                     Text(viewModel.status)

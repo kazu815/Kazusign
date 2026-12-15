@@ -127,7 +127,53 @@ public struct DirectoryExplorerView: View {
         })) { shareItem in
             ActivityViewController(activityItems: [shareItem.url])
         }
-        .alert(item: $viewModel.activeAlert, content: makeAlert)
+        // Modern alert API so Rename / Paste-conflict can carry a
+        // TextField. The old Alert had no input field at all, which
+        // made renaming impossible (the action silently did nothing).
+        .alert(
+            alertTitle,
+            isPresented: Binding(
+                get: { viewModel.activeAlert != nil },
+                set: { if !$0 { viewModel.activeAlert = nil } }
+            ),
+            presenting: viewModel.activeAlert
+        ) { alertType in
+            switch alertType {
+            case .error:
+                SwiftUI.Button("OK", role: .cancel) {}
+            case .rename(let item):
+                TextField("新しい名前", text: $viewModel.renameInput)
+                SwiftUI.Button("名前を変更") {
+                    viewModel.rename(item: item, to: viewModel.renameInput)
+                }
+                .disabled(viewModel.renameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                SwiftUI.Button("キャンセル", role: .cancel) {}
+            case .bulkRename:
+                TextField("新しい名前", text: $viewModel.renameInput)
+                SwiftUI.Button("名前を変更") {
+                    viewModel.bulkRenameSelected(to: viewModel.renameInput)
+                }
+                .disabled(viewModel.renameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                SwiftUI.Button("キャンセル", role: .cancel) {}
+            case .confirmSingleDelete(let item):
+                SwiftUI.Button("削除", role: .destructive) { viewModel.delete(item: item) }
+                SwiftUI.Button("キャンセル", role: .cancel) {}
+            case .confirmBulkDelete:
+                SwiftUI.Button("すべて削除", role: .destructive) { viewModel.bulkDeleteSelected() }
+                SwiftUI.Button("キャンセル", role: .cancel) {}
+            case .pasteConflict:
+                TextField("新しい名前", text: $viewModel.conflictNewNameInput)
+                SwiftUI.Button("名前を変えてコピー") {
+                    viewModel.resolveConflictWithNewName()
+                }
+                .disabled(viewModel.conflictNewNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                SwiftUI.Button("すべてキャンセル", role: .cancel) {
+                    viewModel.cancelRemainingConflicts()
+                }
+            }
+        } message: { alertType in
+            Text(alertMessage(for: alertType))
+        }
         .onAppear {
             verboseLog("[DirectoryExplorerView] onAppear for URL: \(viewModel.currentURL.path)")
         }
@@ -136,66 +182,37 @@ public struct DirectoryExplorerView: View {
             viewModel.cancelLoading()
         }
     }
-    
-    private func makeAlert(for alertType: StorageExplorerViewModel.ActiveAlert) -> Alert {
-        let vm = self.viewModel
-        switch alertType {
-        case .confirmSingleDelete(let item):
-            return Alert(
-                title: Text("Delete “\(item.name)”?"),
-                message: Text("This item will be permanently removed."),
-                primaryButton: .destructive(Text("Delete")) {
-                    vm.delete(item: item)
-                },
-                secondaryButton: .cancel()
-            )
-        case .confirmBulkDelete:
-            let count = vm.selectedURLs.count
-            return Alert(
-                title: Text("Delete \(count) Selected Items?"),
-                message: Text("Are you sure you want to permanently delete these \(count) items?"),
-                primaryButton: .destructive(Text("Delete All")) {
-                    vm.bulkDeleteSelected()
-                },
-                secondaryButton: .cancel()
-            )
-        case .rename(let item):
-            return Alert(
-                title: Text("Rename “\(item.name)”"),
-                message: Text("Enter a new name for this item:"),
-                primaryButton: .default(Text("Rename")) {
-                    vm.rename(item: item, to: vm.renameInput)
-                },
-                secondaryButton: .cancel()
-            )
+
+    private var alertTitle: String {
+        switch viewModel.activeAlert {
+        case .error: return "エラー"
+        case .rename(let item): return "「\(item.name)」の名前を変更"
         case .bulkRename:
-            let count = vm.selectedURLs.count
-            let input = vm.renameInput
-            return Alert(
-                title: Text(count == 1 ? "Rename Item" : "Bulk Rename \(count) Items"),
-                message: Text(count == 1 ? "Enter a new name:" : "Enter a base name (items will be renamed Name_1, Name_2...):"),
-                primaryButton: .default(Text("Rename")) {
-                    vm.bulkRenameSelected(to: input)
-                },
-                secondaryButton: .cancel()
-            )
-        case .pasteConflict(let conflict):
-            return Alert(
-                title: Text("File Already Exists"),
-                message: Text("An item named “\(conflict.existingName)” already exists in this folder. Enter a new name to copy:"),
-                primaryButton: .default(Text("Copy as New Name")) {
-                    vm.resolveConflictWithNewName()
-                },
-                secondaryButton: .cancel(Text("Cancel All")) {
-                    vm.cancelRemainingConflicts()
-                }
-            )
+            let count = viewModel.selectedURLs.count
+            return count == 1 ? "名前を変更" : "\(count)件の名前を一括変更"
+        case .confirmSingleDelete(let item): return "「\(item.name)」を削除しますか？"
+        case .confirmBulkDelete: return "\(viewModel.selectedURLs.count)件を削除しますか？"
+        case .pasteConflict: return "同名の項目があります"
+        case nil: return ""
+        }
+    }
+
+    private func alertMessage(for alertType: StorageExplorerViewModel.ActiveAlert) -> String {
+        switch alertType {
         case .error(let message):
-            return Alert(
-                title: Text("Storage Explorer Error"),
-                message: Text(message),
-                dismissButton: .default(Text("OK"))
-            )
+            return message
+        case .rename:
+            return "新しい名前を入力してください。"
+        case .bulkRename:
+            return viewModel.selectedURLs.count == 1
+                ? "新しい名前を入力してください。"
+                : "基本の名前を入力してください（名前_1、名前_2…になります）。"
+        case .confirmSingleDelete:
+            return "この項目は完全に削除されます。"
+        case .confirmBulkDelete:
+            return "\(viewModel.selectedURLs.count)件の項目を完全に削除します。"
+        case .pasteConflict(let conflict):
+            return "「\(conflict.existingName)」は既にこのフォルダにあります。コピーする新しい名前を入力してください。"
         }
     }
 }
@@ -283,7 +300,7 @@ private struct DirectoryItemListSectionView: View {
             }
         } else {
             AdaptiveTappableRow {
-                verboseLog("[DirectoryExplorerView] Tapped file item: \(item.name) (\(item.url.path))")
+                viewModel.shareURL = item.url
             } content: {
                 ItemRow(item: item, isSelected: false, isSelectionMode: false, isTextWrapEnabled: isTextWrapEnabled)
             }

@@ -49,7 +49,7 @@ struct ProfilesListView: View {
                     }
                 } else {
                     ForEach(filteredProfiles, id: \.uuid) { profile in
-                        NavigationLink(destination: ProfilePortalDetailView(profile: profile, viewModel: viewModel, presentingViewController: presentingViewController)) {
+                        KazuPushLink(destination: ProfilePortalDetailView(profile: profile, viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                             ProfileRow(profile: profile, formatDate: formatDate)
                         }
                         #if !os(tvOS)

@@ -22,22 +22,69 @@ public final class MaintenanceManager {
         FileManager.default.altstoreSharedDirectory?.appendingPathComponent(Self.maintenanceCounterFileName)
     }
 
+    // The counter lives in the App Group container when available, with a
+    // UserDefaults mirror. Without the mirror, a copy with no App Group
+    // entitlement read 0 forever and re-ran every maintenance pass on
+    // every launch — including clearing the keychain and signing out.
+    private static let completedCounterDefaultsKey = "kazusign.maintenanceCounter"
+
     private var completedCounter: Int {
         get {
-            guard let url = maintenanceCounterFileURL,
-                  let str = try? String(contentsOf: url, encoding: .utf8),
-                  let val = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) else { return 0 }
-            return val
+            var value = UserDefaults.standard.integer(forKey: Self.completedCounterDefaultsKey)
+            if let url = maintenanceCounterFileURL,
+               let str = try? String(contentsOf: url, encoding: .utf8),
+               let fileValue = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                value = max(value, fileValue)
+            }
+            return value
         }
         set {
-            guard let url = maintenanceCounterFileURL else { return }
-            try? "\(newValue)".write(to: url, atomically: true, encoding: .utf8)
+            UserDefaults.standard.set(newValue, forKey: Self.completedCounterDefaultsKey)
+            if let url = maintenanceCounterFileURL {
+                try? "\(newValue)".write(to: url, atomically: true, encoding: .utf8)
+            }
         }
+    }
+
+    private let taskLock = NSLock()
+    private var databaseMigrationTask: Task<Void, Never>?
+    private var maintenanceTask: Task<Void, Never>?
+    private var firstLaunchCleanupTask: Task<Void, Never>?
+
+    /// Set synchronously at first launch; cleared once stale credentials
+    /// from a previous install have been signed out. Onboarding sign-in
+    /// awaits this so it can never be undone by a late cleanup.
+    public static let pendingFirstLaunchCleanupDefaultsKey = "kazusign.pendingFirstLaunchCleanup"
+
+    public func performFirstLaunchCleanupIfNeeded() async {
+        let task = taskLock.withLock { () -> Task<Void, Never> in
+            if let firstLaunchCleanupTask { return firstLaunchCleanupTask }
+            let task = Task {
+                guard UserDefaults.standard.bool(forKey: Self.pendingFirstLaunchCleanupDefaultsKey) else { return }
+                await AuthManager.shared.signOut()
+                UserDefaults.standard.set(false, forKey: Self.pendingFirstLaunchCleanupDefaultsKey)
+            }
+            firstLaunchCleanupTask = task
+            return task
+        }
+        await task.value
     }
 
     private init() {}
 
     public func performDatabaseMigrationIfNeeded() async {
+        // Coalesce concurrent callers (AppDelegate + onboarding sign-in)
+        // so passes never run twice at the same time.
+        let task = taskLock.withLock { () -> Task<Void, Never> in
+            if let databaseMigrationTask { return databaseMigrationTask }
+            let task = Task { await self.performDatabaseMigrationPasses() }
+            databaseMigrationTask = task
+            return task
+        }
+        await task.value
+    }
+
+    private func performDatabaseMigrationPasses() async {
         let current = completedCounter
         guard current < Self.currentMaintenanceCounter else { return }
 
@@ -52,6 +99,16 @@ public final class MaintenanceManager {
     }
 
     public func performMaintenanceIfNeeded() async {
+        let task = taskLock.withLock { () -> Task<Void, Never> in
+            if let maintenanceTask { return maintenanceTask }
+            let task = Task { await self.performMaintenancePasses() }
+            maintenanceTask = task
+            return task
+        }
+        await task.value
+    }
+
+    private func performMaintenancePasses() async {
         let current = completedCounter
         guard current < Self.currentMaintenanceCounter else { return }
 

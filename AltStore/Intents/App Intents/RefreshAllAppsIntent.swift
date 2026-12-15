@@ -6,6 +6,7 @@
 //  Copyright © 2023 Riley Testut. All rights reserved.
 //
 
+import Foundation
 import AppIntents
 
 // Shouldn't conform types we don't own to protocols we don't own, so make custom
@@ -62,6 +63,12 @@ struct InstallIPAIntent: AppIntent, ProgressReportingIntent
             defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
 
             try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+
+            // An empty/missing file from Shortcuts previously failed deep
+            // in the pipeline with an opaque unzip error.
+            guard !self.ipaFile.data.isEmpty else {
+                throw OperationError.invalidApp(reason: "IPAファイルが空です。ショートカットで正しいIPAファイルを選んでください")
+            }
 
             let ipaURL = temporaryDirectory.appendingPathComponent("App.ipa")
             try self.ipaFile.data.write(to: ipaURL)
@@ -134,47 +141,85 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
     
     init()
     {
-        self.init(presentsNotifications: false)
+        // KazuSign: the daily Shortcut automation runs unattended, so the
+        // result (especially VPN/Wi-Fi-off failures) must also arrive as
+        // a notification, not only as the Shortcut dialog/error.
+        self.init(presentsNotifications: true)
     }
     
     func perform() async throws -> some IntentResult & ProvidesDialog
     {
         do
         {
-            // Request foreground execution at ~27 seconds to gracefully handle timeout.
-            let deadline: ContinuousClock.Instant = .now + .seconds(27)
-            
-            try await withThrowingTaskGroup(of: Void.self) { taskGroup in
-                taskGroup.addTask {
-                    try await self.refreshAllApps()
+            // Race the refresh against a ~27s deadline so we can request
+            // foreground continuation before the system timeout.
+            //
+            // This must NOT be a task group: a task group waits for all
+            // children at scope exit, and the refresh child ignores
+            // cancellation (it is parked on a checked continuation), so
+            // the timeout path hung until the system killed the intent.
+            // Unstructured tasks + a resume-once box let the timeout win
+            // while the refresh keeps running in the foreground.
+            enum Outcome {
+                case refreshed(count: Int)
+                case timedOut
+            }
+            final class ResumeOnce: @unchecked Sendable {
+                private let lock = NSLock()
+                private var continuation: CheckedContinuation<Outcome, Error>?
+                init(_ continuation: CheckedContinuation<Outcome, Error>) {
+                    self.continuation = continuation
                 }
-                
-                taskGroup.addTask {
-                    try await Task.sleep(until: deadline)
-                    throw OperationError.timedOut
-                }
-                
-                do
-                {
-                    for try await _ in taskGroup.prefix(1)
-                    {
-                        // We only care about the first child task to complete.
-                        taskGroup.cancelAll()
-                        break
-                    }
-                }
-                catch OperationError.timedOut
-                {
-                    // We took too long to finish and return the final result,
-                    // so we'll now present a normal notification when finished.
-                    let operation = await self.operationActor.operation
-                    operation?.presentsFinishedNotification = true
-                    
-                    try await self.requestToContinueInForeground()
+                func resume(_ result: Result<Outcome, Error>) {
+                    lock.lock()
+                    let continuation = self.continuation
+                    self.continuation = nil
+                    lock.unlock()
+                    continuation?.resume(with: result)
                 }
             }
-            
-            return .result(dialog: "すべてのアプリを更新しました。")
+
+            let outcome = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Outcome, Error>) in
+                let box = ResumeOnce(continuation)
+                Task {
+                    do {
+                        let count = try await self.refreshAllApps()
+                        box.resume(.success(.refreshed(count: count)))
+                    } catch {
+                        box.resume(.failure(error))
+                    }
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 27_000_000_000)
+                    box.resume(.success(.timedOut))
+                }
+            }
+
+            switch outcome {
+            case .refreshed(let count):
+                if count == 0 {
+                    // Interval not reached and nothing expiring within
+                    // 2 days: success for automation, but say so instead
+                    // of claiming everything was refreshed.
+                    return .result(dialog: "更新が必要なアプリはありませんでした。")
+                }
+                return .result(dialog: "\(count)個のアプリを更新しました。")
+            case .timedOut:
+                // We took too long to finish and return the final result,
+                // so we'll now present a normal notification when finished.
+                let operation = await self.operationActor.operation
+                operation?.presentsFinishedNotification = true
+
+                do {
+                    try await self.requestToContinueInForeground()
+                } catch {
+                    // Foreground continuation denied/unavailable: the
+                    // refresh may still finish and notify; don't report
+                    // the whole shortcut as failed for this alone.
+                    debugLog("[RefreshAllAppsIntent] requestToContinueInForeground failed: \(error)")
+                }
+                return .result(dialog: "アプリの更新を続けています。完了したら通知します。")
+            }
         }
         catch
         {
@@ -187,30 +232,30 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
 @available(iOS 17.0, tvOS 17.0, *)
 private extension RefreshAllAppsIntent
 {
-    func refreshAllApps() async throws
+    func refreshAllApps() async throws -> Int
     {
         try await DatabaseManager.shared.start()
         
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
         let installedApps = await context.perform { InstalledApp.fetchAppsForBackgroundRefresh(in: context) }
         
-        try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications) { (result) in
                 do
                 {
                     let results = try result.get()
-                    
+
                     for (_, result) in results
                     {
                         guard case let .failure(error) = result else { continue }
                         throw error
                     }
-                    
-                    continuation.resume()
+
+                    continuation.resume(returning: results.count)
                 }
                 catch OperationError.noInstalledApps
                 {
-                    continuation.resume()
+                    continuation.resume(returning: 0)
                 }
                 catch
                 {

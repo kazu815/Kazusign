@@ -50,7 +50,7 @@ struct DeveloperServicesView: View {
                 }
 
                 Section(header: Text("Developer Portal Services")) {
-                    NavigationLink(destination: AppIDsListView(viewModel: viewModel, presentingViewController: presentingViewController)) {
+                    KazuPushLink(destination: AppIDsListView(viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                         HStack(spacing: 14) {
                             Image(systemName: "app.badge.checkmark")
                                 .font(.system(size: 20))
@@ -68,7 +68,7 @@ struct DeveloperServicesView: View {
                         .padding(.vertical, 4)
                     }
 
-                    NavigationLink(destination: ProfilesListView(viewModel: viewModel, presentingViewController: presentingViewController)) {
+                    KazuPushLink(destination: ProfilesListView(viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                         HStack(spacing: 14) {
                             Image(systemName: "doc.plaintext")
                                 .font(.system(size: 20))
@@ -86,7 +86,7 @@ struct DeveloperServicesView: View {
                         .padding(.vertical, 4)
                     }
 
-                    NavigationLink(destination: CertificatesPortalListView(viewModel: viewModel, presentingViewController: presentingViewController)) {
+                    KazuPushLink(destination: CertificatesPortalListView(viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                         HStack(spacing: 14) {
                             Image(systemName: "rosette")
                                 .font(.system(size: 20))
@@ -104,7 +104,7 @@ struct DeveloperServicesView: View {
                         .padding(.vertical, 4)
                     }
 
-                    NavigationLink(destination: AppGroupsListView(viewModel: viewModel, presentingViewController: presentingViewController)) {
+                    KazuPushLink(destination: AppGroupsListView(viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                         HStack(spacing: 14) {
                             Image(systemName: "person.2")
                                 .font(.system(size: 20))
@@ -122,7 +122,7 @@ struct DeveloperServicesView: View {
                         .padding(.vertical, 4)
                     }
 
-                    NavigationLink(destination: DevicesListView(viewModel: viewModel, presentingViewController: presentingViewController)) {
+                    KazuPushLink(destination: DevicesListView(viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                         HStack(spacing: 14) {
                             Image(systemName: "iphone.and.arrow.forward")
                                 .font(.system(size: 20))

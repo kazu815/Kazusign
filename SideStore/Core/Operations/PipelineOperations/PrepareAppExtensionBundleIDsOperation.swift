@@ -22,8 +22,17 @@ final class PrepareAppExtensionBundleIDsOperation: BasePipelineOperation<Install
             if let appBundle = self.context.targetAppBundle, let profile = self.context.provisioningProfiles?[self.context.bundleIdentifier] {
                 var appexBundleIds: [String: String] = [:]
                 for appex in appBundle.appExtensions {
-                    appexBundleIds[appex.bundleIdentifier] = appex.bundleIdentifier
-                        .replacingOccurrences(of: appBundle.bundleIdentifier, with: profile.bundleIdentifier)
+                    // Extensions not prefixed by the parent ID would keep
+                    // their original ID (collision / install failure);
+                    // derive a deterministic child ID under the resigned
+                    // parent ID, matching FetchProvisioningProfilesOperation.
+                    if appex.bundleIdentifier.hasPrefix(appBundle.bundleIdentifier + ".") {
+                        appexBundleIds[appex.bundleIdentifier] = appex.bundleIdentifier
+                            .replacingOccurrences(of: appBundle.bundleIdentifier, with: profile.bundleIdentifier)
+                    } else {
+                        let suffix = appex.bundleIdentifier.split(separator: ".").last.map(String.init) ?? "extension"
+                        appexBundleIds[appex.bundleIdentifier] = profile.bundleIdentifier + "." + suffix
+                    }
                 }
                 self.context.appexBundleIds = appexBundleIds
             }

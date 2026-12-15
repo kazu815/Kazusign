@@ -47,7 +47,7 @@ struct CertificatesPortalListView: View {
                     }
                 } else {
                     ForEach(filteredCertificates, id: \.serialNumber) { cert in
-                        NavigationLink(destination: CertificatePortalDetailView(certificate: cert, viewModel: viewModel, presentingViewController: presentingViewController)) {
+                        KazuPushLink(destination: CertificatePortalDetailView(certificate: cert, viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                             CertificatePortalRow(certificate: cert, formatDate: formatDate)
                         }
                         #if !os(tvOS)

@@ -107,7 +107,11 @@ extension EntitlementsCustomizationSheetView {
             controller.modalPresentationStyle = .pageSheet
             hostingController = controller
 
-            presenter.present(controller, animated: true)
+            // Presenting from a view controller that already presents
+            // something fails silently and would hang the continuation
+            // (and the install) forever; use the topmost presenter.
+            let actualPresenter = UIApplication.shared.topViewController() ?? presenter
+            actualPresenter.present(controller, animated: true)
         }
     }
 

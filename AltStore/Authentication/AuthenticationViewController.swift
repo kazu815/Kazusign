@@ -16,6 +16,7 @@ final class AuthenticationViewController: UIViewController
     var completionHandler: (((ALTAccount, ALTAppleAPISession, String)?) -> Void)?
     
     private weak var toastView: ToastView?
+    private var isAuthenticating = false
     
     @IBOutlet private var appleIDTextField: UITextField!
     @IBOutlet private var passwordTextField: UITextField!
@@ -145,11 +146,14 @@ private extension AuthenticationViewController
     
     func validate() -> (String, String)?
     {
+        // KazuSign: don't trim the password; leading/trailing spaces
+        // are valid password characters and trimming them caused
+        // unexplained "incorrect password" failures.
         guard
             let emailAddress = self.appleIDTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !emailAddress.isEmpty,
-            let password = self.passwordTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !password.isEmpty
+            let password = self.passwordTextField.text, !password.isEmpty
         else { return nil }
-        
+
         return (emailAddress, password)
     }
 }
@@ -158,33 +162,51 @@ private extension AuthenticationViewController
 {
     @IBAction func authenticate()
     {
-        guard let (emailAddress, password) = self.validate() else { return }
-        
+        // KazuSign: ignore double-taps / Return-key repeats while an
+        // attempt is running; a second call would overwrite the
+        // pending completion handler and strand the spinner.
+        guard !self.isAuthenticating,
+              let authenticationHandler = self.authenticationHandler,
+              let (emailAddress, password) = self.validate() else { return }
+
+        self.isAuthenticating = true
         self.appleIDTextField.resignFirstResponder()
         self.passwordTextField.resignFirstResponder()
-        
+
         self.signInButton.isIndicatingActivity = true
-        
-        self.authenticationHandler?(emailAddress, password) { (result) in
+        self.signInButton.isEnabled = false
+
+        authenticationHandler(emailAddress, password) { [weak self] (result) in
+            guard let self = self else { return }
+            self.isAuthenticating = false
             switch result
             {
             case .failure(DeveloperPortalError.userCancelled):
                 debugLog("AuthenticationViewController: Two-factor authentication cancelled by user.")
                 DispatchQueue.main.async {
                     self.signInButton.isIndicatingActivity = false
+                    self.update()
+                }
+
+            case .failure(let error) where error is CancellationError:
+                debugLog("AuthenticationViewController: Authentication cancelled.")
+                DispatchQueue.main.async {
+                    self.signInButton.isIndicatingActivity = false
+                    self.update()
                 }
 
             case .failure(DeveloperPortalError.accountRepairRequired):
                 debugLog("AuthenticationViewController: Account repair cancelled by user.")
                 DispatchQueue.main.async {
                     self.signInButton.isIndicatingActivity = false
+                    self.update()
                 }
 
             case .failure(let error as NSError):
                 debugLog("AuthenticationViewController: Authentication failed with error: \(error)")
                 DispatchQueue.main.async {
-                    let error = error.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
-                    let toastView = ToastView(error: error)
+                    let message = Self.japaneseSignInErrorMessage(for: error)
+                    let toastView = ToastView(text: "サインインに失敗しました", detailText: message)
                     toastView.show(in: self)
                     toastView.backgroundColor = .white
                     toastView.textLabel.textColor = .altPrimary
@@ -192,8 +214,9 @@ private extension AuthenticationViewController
                     self.toastView = toastView
                     
                     self.signInButton.isIndicatingActivity = false
+                    self.update()
                 }
-                
+
             case .success((let account, let session)):
                 DispatchQueue.main.async {
                     UIView.performWithoutAnimation {
@@ -266,6 +289,55 @@ extension AuthenticationViewController: UITextFieldDelegate
 
 extension AuthenticationViewController
 {
+    // KazuSign: map the common sign-in failures to Japanese guidance.
+    static func japaneseSignInErrorMessage(for error: Error) -> String
+    {
+        if let operationError = error as? OperationError {
+            return operationError.localizedDescription
+        }
+
+        let text = error.localizedDescription.lowercased()
+        let nsError = error as NSError
+
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+                 NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+                 NSURLErrorDNSLookupFailed, NSURLErrorDataNotAllowed:
+                return "ネットワークに接続できません。Wi-Fiに接続しているか確認して、もう一度試してください。"
+            case NSURLErrorTimedOut:
+                return OperationError.signInTimedOut.localizedDescription
+            default:
+                break
+            }
+        }
+
+        if text.contains("503") {
+            return "Apple側でサインインが一時的に拒否されています（503）。少し時間をおいてもう一度試してください。繰り返す場合は、設定でanisetteサーバーを変更するか、端末内anisetteを切り替えてください。"
+        }
+        if text.contains("401") || text.contains("incorrect") || text.contains("invalid password")
+            || text.contains("your apple id or password") || text.contains("authentication failed") {
+            return "Apple IDまたはパスワードが正しくありません。入力内容を確認してください（パスワードの前後の空白もそのまま送信されます）。"
+        }
+        if text.contains("locked") || text.contains("disabled") || text.contains("security reasons") {
+            return "アカウントがロックされている可能性があります。account.apple.comでサインインしてロックを解除してから、もう一度試してください。"
+        }
+        if text.contains("verification code") || text.contains("two-factor") || text.contains("two factor") {
+            return "2ファクタ認証の確認に失敗しました。最新の6桁コードでもう一度試してください。"
+        }
+        if text.contains("anisette") || text.contains("no servers") || text.contains("no server") {
+            return "anisetteデータを取得できませんでした。Wi-Fi接続を確認し、設定でanisetteサーバーを変更してからもう一度試してください。"
+        }
+        if text.contains("certificate") && (text.contains("limit") || text.contains("maximum")) {
+            return OperationError.certificateLimitReached.localizedDescription
+        }
+        if text.contains("app id") && (text.contains("limit") || text.contains("maximum")) {
+            return OperationError.appIDLimitReached(available: 0, required: 1, earliestExpiration: nil).localizedDescription
+        }
+
+        return error.localizedDescription
+    }
+
     @objc func textFieldDidChangeText(_ notification: Notification)
     {
         self.update()

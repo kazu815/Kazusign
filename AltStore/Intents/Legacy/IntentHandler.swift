@@ -124,7 +124,7 @@ private extension IntentHandler
         
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
         let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
-        let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false) { (result) in
+        let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: true) { (result) in
             do
             {
                 let results = try result.get()
@@ -151,7 +151,12 @@ private extension IntentHandler
             
             self.operations[intent] = nil
         }
-        
+
+        guard let operation else {
+            // Never leave the intent without a response (hang).
+            self.finish(intent, response: RefreshAllIntentResponse.failure(localizedDescription: "更新を開始できませんでした。KazuSignを開いて、もう一度試してください。"))
+            return
+        }
         self.operations[intent] = operation
     }
 }

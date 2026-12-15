@@ -27,6 +27,9 @@ final class DeviceRegistrationFlow: @unchecked Sendable {
         while true {
             do {
                 return try await self.performDeviceRegistration(for: team)
+            } catch is CancellationError {
+                UserDefaults.standard.isDeviceRegistered = false
+                throw OperationError.cancelled
             } catch {
                 if let handler = self.handler {
                     let decision = await handler.resolveDeviceRegistrationErrors(error)
@@ -34,8 +37,12 @@ final class DeviceRegistrationFlow: @unchecked Sendable {
                     case .retry:
                         continue
                     case .skip:
+                        // Don't leave a stale "registered" flag from a
+                        // previous team/account behind.
+                        UserDefaults.standard.isDeviceRegistered = false
                         return nil
                     case .cancel:
+                        UserDefaults.standard.isDeviceRegistered = false
                         throw OperationError.cancelled
                     }
                 } else {

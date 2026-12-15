@@ -265,7 +265,9 @@ final class SharedPipelineContext: @unchecked Sendable
 
 class InstallAppOperationContext: PipelineOperationContext
 {
-    let bundleIdentifier: String
+    // var (not let): direct IPA/URL installs start with a filename-derived
+    // placeholder ID and adopt the bundle's real ID after download.
+    var bundleIdentifier: String
     var customBundleIdentifier: String?
     var customInfoPlistByBundleID: [String: [String: any Sendable]] = [:]
     var customEntitlementsByBundleID: [String: [String: any Sendable]] = [:]

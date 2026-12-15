@@ -287,12 +287,26 @@ struct PairingFileDetailView: View {
         }
 
         do {
+            // KazuSign: content for the other protocol used to be written to
+            // the other file while this screen showed it as saved here.
+            let parsed = try PairingFileManager.shared.parse(content: editedContent, preferred: mode)
+            guard parsed.mode == mode else {
+                invalidPlistMessage = "この内容は\(parsed.mode.rawValue)用です。この画面（\(mode.rawValue)）には保存できません。"
+                showingInvalidPlistAlert = true
+                return
+            }
             try PairingFileManager.shared.savePairingFile(contents: editedContent, preferred: mode)
             rawContent = editedContent
             UserDefaults.standard.setPairingFileEditSuppressed(true, forHash: currentSHA256)
             isEditing = false
+            // KazuSign: minimuxer keeps the old pairing in memory until it
+            // is restarted; editing alone changed nothing until relaunch.
+            let savedContent = editedContent
+            Task {
+                try? await AppBootManager.shared.startMinimuxer(pairingFile: savedContent)
+            }
         } catch {
-            invalidPlistMessage = "Failed to save pairing file: \(error.localizedDescription)"
+            invalidPlistMessage = "ペアリングファイルを保存できませんでした: \(error.localizedDescription)"
             showingInvalidPlistAlert = true
         }
     }

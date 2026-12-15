@@ -40,6 +40,9 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
     
     private let refreshIdentifier: String = UUID().uuidString
     private var runningApplications: Set<String> = []
+    // Names skipped because the app was running; surfaced in the
+    // finished notification instead of claiming everything refreshed.
+    private var skippedRunningAppNames: [String] = []
     
     init(installedApps: [InstalledApp], context: OperationContext) throws {
         self.installedApps = installedApps
@@ -93,9 +96,22 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
             let filteredApps = await dbContext.perform {
                 return self.installedApps.filter { !self.runningApplications.contains($0.bundleIdentifier) }
             }
+            self.skippedRunningAppNames = await dbContext.perform {
+                self.installedApps
+                    .filter { self.runningApplications.contains($0.bundleIdentifier) }
+                    .map(\.name)
+            }
 
             if !self.runningApplications.isEmpty {
                 self.verboseLog("[BackgroundRefreshAppsOperation] Skipping refreshing running apps: \(self.runningApplications)")
+            }
+
+            // KazuSign: everything due was running. Refreshing an empty
+            // list previously returned empty success, so Shortcuts and
+            // notifications claimed the apps were refreshed while their
+            // expiry kept approaching.
+            guard !filteredApps.isEmpty else {
+                throw OperationError.appsRunning(appNames: self.skippedRunningAppNames.joined(separator: "、"))
             }
 
             let results = try await self.refresh(filteredApps)
@@ -171,36 +187,41 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
             do {
                 let results = try result.get()
                 shouldPresentAlert = !results.isEmpty
-                
-                for (_, result) in results {
-                    guard case let .failure(error) = result else { continue }
-                    throw error
+
+                let failures = results.values.compactMap { result -> Error? in
+                    if case let .failure(error) = result { return error }
+                    return nil
                 }
-                
+                if let firstFailure = failures.first {
+                    throw firstFailure
+                }
+
                 content.title = "アプリを更新しました"
-                content.body = "すべてのアプリの署名を更新しました。"
+                if self.skippedRunningAppNames.isEmpty {
+                    content.body = "\(results.count)個のアプリの署名を更新しました。"
+                } else {
+                    content.body = "\(results.count)個のアプリの署名を更新しました。実行中のためスキップ: \(self.skippedRunningAppNames.joined(separator: "、"))。アプリを閉じてから更新してください。"
+                }
             } catch let opError as OperationError {
                 switch opError {
                 case .noInstalledApps:
                     shouldPresentAlert = false
-                case .noConnection, .noVPN, .invalidVPN:
-                    // KazuSign: VPN/Wi-Fi off is the most common silent
-                    // expiry cause; the user must be told.
-                    content.title = "アプリを更新できませんでした"
-                    content.body = opError.localizedDescription
-                    shouldPresentAlert = true
                 default:
+                    // KazuSign: VPN/Wi-Fi off is the most common silent
+                    // expiry cause; every failure must be told, in
+                    // Japanese, with the remedy in the error text.
                     self.debugLog("Failed to refresh apps in background: \(opError)")
-                    content.title = NSLocalizedString("Failed to Refresh Apps", comment: "")
+                    content.title = "アプリを更新できませんでした"
                     content.body = opError.localizedDescription
                     shouldPresentAlert = true
                 }
             } catch {
                 self.debugLog("Failed to refresh apps in background: \(error)")
-                content.title = NSLocalizedString("Failed to Refresh Apps", comment: "")
+                content.title = "アプリを更新できませんでした"
                 content.body = error.localizedDescription
                 shouldPresentAlert = true
             }
+            content.sound = .default
 
             if shouldPresentAlert {
                 // Using nil if delay == 0 fixes race condition where multiple notifications can appear (or none).

@@ -116,10 +116,10 @@ struct CertificatesView: View {
             
             if viewModel.isLoading { LoadingOverlay() }
         }
-        .alert("Error", isPresented: $viewModel.showErrorAlert) {
+        .alert("エラー", isPresented: $viewModel.showErrorAlert) {
             SwiftUI.Button("OK", role: .cancel) { viewModel.errorMessage = nil }
         } message: {
-            Text(viewModel.errorMessage ?? "An unknown error occurred.")
+            Text(viewModel.errorMessage ?? "不明なエラーが発生しました。")
         }
         .sheet(isPresented: $showCreateSheet) {
             CreateCertificateSheetView(
@@ -128,36 +128,38 @@ struct CertificatesView: View {
                 isPresented: $showCreateSheet
             )
         }
-        .alert("Deactivate Certificate", isPresented: $showDeactivateConfirmation) {
-            SwiftUI.Button("Deactivate", role: .destructive) { viewModel.deactivateActiveCertificate() }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+        .alert("証明書を無効化しますか？", isPresented: $showDeactivateConfirmation) {
+            SwiftUI.Button("無効化", role: .destructive) { viewModel.deactivateActiveCertificate() }
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to deactivate the active signing certificate locally?")
+            Text("現在有効な署名用証明書をこの端末上で無効化します。")
         }
-        .alert("Delete Certificate", isPresented: $showDeleteConfirmation) {
-            SwiftUI.Button("Delete", role: .destructive) {
+        .alert("証明書を削除しますか？", isPresented: $showDeleteConfirmation) {
+            SwiftUI.Button("削除", role: .destructive) {
                 if let cert = certificateToDelete { viewModel.deleteCertificate(cert) }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to delete this certificate locally? This will remove it from the cached local store.")
+            Text("この証明書を端末上の保存領域から削除します。")
         }
-        .alert("Import Certificate Password", isPresented: $viewModel.showPasswordPromptForImport) {
-            SecureField("Password", text: $viewModel.importPasswordInput)
-            SwiftUI.Button("Import") { viewModel.submitImportPassword() }
-            SwiftUI.Button("Cancel", role: .cancel) { viewModel.cancelImport() }
+        .alert("証明書ファイルのパスワード", isPresented: $viewModel.showPasswordPromptForImport) {
+            SecureField("パスワード", text: $viewModel.importPasswordInput)
+            SwiftUI.Button("読み込む") { viewModel.submitImportPassword() }
+            SwiftUI.Button("キャンセル", role: .cancel) { viewModel.cancelImport() }
         } message: {
-            Text("Enter the password to decrypt the imported certificate file.\n\nFile: \(viewModel.currentImportFilename)")
+            Text("読み込む証明書ファイルを復号するパスワードを入力してください。\n\nファイル: \(viewModel.currentImportFilename)")
         }
-        .alert("Success", isPresented: $viewModel.showAlert) {
+        .alert("完了", isPresented: $viewModel.showAlert) {
             SwiftUI.Button("OK", role: .cancel) { viewModel.alertMessage = nil }
         } message: {
             Text(viewModel.alertMessage ?? "")
         }
-        .alert("Import Summary", isPresented: $viewModel.showImportSummary) {
+        .alert("読み込み結果", isPresented: $viewModel.showImportSummary) {
             if viewModel.importFailedCount > 0 {
-                SwiftUI.Button("Show Failed") {
-                    DispatchQueue.main.async {
+                SwiftUI.Button("失敗した項目を見る") {
+                    // Wait for this alert to dismiss, otherwise the
+                    // sheet presentation is silently dropped.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         viewModel.showFailuresAlert = true
                     }
                 }
@@ -190,32 +192,41 @@ struct CertificatesView: View {
                 }
             }
         }
-        .alert("Export Certificate Password", isPresented: $showExportPasswordPrompt) {
-            SecureField("Password", text: $exportPasswordInput)
-            SwiftUI.Button("Export") {
+        .alert("書き出し用パスワード", isPresented: $showExportPasswordPrompt) {
+            SecureField("パスワード", text: $exportPasswordInput)
+            SwiftUI.Button("書き出す") {
                 if let cert = certificateToExport, let signable = viewModel.getSignableCertificate(for: cert.serialNumber) {
-                    CertificateExporter.shareP12(signable, password: exportPasswordInput, onShare: { viewModel.shareURL = $0 }) { viewModel.errorMessage = $0 }
+                    // Delay the share sheet until this alert dismisses.
+                    CertificateExporter.shareP12(signable, password: exportPasswordInput, onShare: { url in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { viewModel.shareURL = url }
+                    }) { message in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { viewModel.errorMessage = message }
+                    }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        viewModel.errorMessage = "秘密鍵がないため、この証明書は.p12として書き出せません。"
+                    }
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Set a password to encrypt the exported .p12 certificate file.")
+            Text("書き出す.p12証明書ファイルを暗号化するパスワードを設定してください。")
         }
-        .alert("Clear Private Key", isPresented: $showClearKeyConfirmation) {
+        .alert("秘密鍵を削除しますか？", isPresented: $showClearKeyConfirmation) {
             if let cert = certificateToClearKeyFor {
-                SwiftUI.Button("Clear Key", role: .destructive) {
+                SwiftUI.Button("秘密鍵を削除", role: .destructive) {
                     viewModel.clearPrivateKey(for: cert)
                     certificateToClearKeyFor = nil
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) { certificateToClearKeyFor = nil }
+            SwiftUI.Button("キャンセル", role: .cancel) { certificateToClearKeyFor = nil }
         } message: {
             if let cert = certificateToClearKeyFor {
-                Text("This will clear the locally stored private key of this certificate.\n\nName: \(cert.name)\nS/N: \(cert.serialNumber)")
+                Text("この証明書の秘密鍵を端末上から削除します。\n\n名前: \(cert.name)\nシリアル: \(cert.serialNumber)")
             }
         }
         #if !os(tvOS)
-        .fileImporter(
+        .kazuFileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: fileImportMode == .certificate ? allowedImportTypes : allowedKeyImportTypes,
             allowsMultipleSelection: fileImportMode == .certificate
@@ -232,13 +243,12 @@ struct CertificatesView: View {
                         do {
                             viewModel.importPrivateKey(data: try Data(contentsOf: url), for: cert)
                         } catch {
-                            viewModel.errorMessage = "Failed to read private key: " + error.localizedDescription
+                            viewModel.errorMessage = "秘密鍵を読み込めませんでした: " + error.localizedDescription
                         }
                     }
                 }
             case .failure(let error):
-                let type = fileImportMode == .certificate ? "files" : "private key"
-                viewModel.errorMessage = "Failed to select \(type): " + error.localizedDescription
+                viewModel.errorMessage = "ファイルを選択できませんでした: " + error.localizedDescription
             }
         }
         #endif
@@ -286,29 +296,22 @@ struct CertificatesView: View {
             requestedDate: cert.requestedDate,
             serialNumDecimal: cert.serialNumDecimal
         )
-        let detailVC = UIHostingController(rootView: CertificateDetailView(certificate: cert, portalMetadata: metadata, viewModel: viewModel))
-        #if !os(tvOS)
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithDefaultBackground()
-        detailVC.navigationItem.scrollEdgeAppearance = appearance
-        detailVC.navigationItem.standardAppearance   = appearance
-        #endif
-        presentingViewController?.navigationController?.pushViewController(detailVC, animated: true)
+        KazuNavigator.push(CertificateDetailView(certificate: cert, portalMetadata: metadata, viewModel: viewModel))
     }
     
     private func presentRevokeAlert(for cert: ALTX509Certificate) {
         let contentVC = RevokeAlertViewController()
         
         let alertController = UIAlertController(
-            title: NSLocalizedString("Revoke Certificate", comment: ""),
-            message: NSLocalizedString("Are you sure you want to revoke this certificate? This will permanently delete the certificate on Apple's servers.", comment: ""),
+            title: "証明書を失効させますか？",
+            message: "Appleのサーバー上からこの証明書が完全に削除されます。この操作は取り消せません。",
             preferredStyle: .alert
         )
         
         alertController.setValue(contentVC, forKey: "contentViewController")
         
-        let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel, handler: nil)
-        let revokeAction = UIAlertAction(title: NSLocalizedString("Revoke", comment: ""), style: .destructive) { _ in
+        let cancelAction = UIAlertAction(title: "キャンセル", style: .cancel, handler: nil)
+        let revokeAction = UIAlertAction(title: "失効させる", style: .destructive) { _ in
             let keepLocal = contentVC.isKeepLocalChecked
             viewModel.revokeCertificate(cert, keepLocal: keepLocal, presentingViewController: presentingViewController)
         }
@@ -316,7 +319,7 @@ struct CertificatesView: View {
         alertController.addAction(cancelAction)
         alertController.addAction(revokeAction)
         
-        presentingViewController?.present(alertController, animated: true)
+        (presentingViewController ?? UIApplication.shared.topViewController())?.present(alertController, animated: true)
     }
     
     private func importPrivateKeyAction(for cert: ALTX509Certificate) {
@@ -336,7 +339,7 @@ struct CertificatesView: View {
                 let data = try Data(contentsOf: fileURL)
                 viewModel.importPrivateKey(data: data, for: cert)
             } catch {
-                viewModel.errorMessage = "Failed to read private key: " + error.localizedDescription
+                viewModel.errorMessage = "秘密鍵を読み込めませんでした: " + error.localizedDescription
             }
             certificateToAddKeyFor = nil
         }

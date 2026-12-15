@@ -169,6 +169,9 @@ public actor AnisetteServersManager {
             throw NSError(domain: "AnisetteServersManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid JSON format in imported file."])
         }
 
+        guard !parsedServers.isEmpty else {
+            throw NSError(domain: "AnisetteServersManager", code: -4, userInfo: [NSLocalizedDescriptionKey: "取り込んだファイルにサーバーが1つも含まれていません。現在のリストは変更していません。"])
+        }
         let importedItems = parsedServers.map { AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false) }
         saveLocalServers(importedItems)
         // Save raw imported file backup for Reset feature
@@ -254,6 +257,9 @@ public actor AnisetteServersManager {
             inMemoryServersCache = nil
             let sourceURL = UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList
             let remoteServers = try await fetchRemoteServers(serverSource: sourceURL)
+            guard !remoteServers.isEmpty else {
+                throw NSError(domain: "AnisetteServersManager", code: -3, userInfo: [NSLocalizedDescriptionKey: "サーバー一覧が空だったため、現在のリストを保持しました。"])
+            }
             let rawItems = remoteServers.map { AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false) }
             saveLocalServers(rawItems)
             return rawItems
@@ -272,12 +278,14 @@ public actor AnisetteServersManager {
     func fetchRemoteServers(serverSource: String) async throws -> [Server] {
         var aniServers: [Server] = []
 
-        guard let url = URL(string: serverSource) else {
-            return aniServers
+        guard let url = URL(string: serverSource), url.scheme != nil else {
+            // Returning [] here would make sync wipe the local list.
+            throw NSError(domain: "AnisetteServersManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "anisetteサーバー一覧のURLが正しくありません。設定でURLを確認してください。"])
         }
 
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 15
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
@@ -348,6 +356,11 @@ public actor AnisetteServersManager {
         let sourceURL = sourceURLString ?? (UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList)
 
         let remoteServers = try await fetchRemoteServers(serverSource: sourceURL)
+        guard !remoteServers.isEmpty else {
+            // An empty remote list must not wipe the local servers.
+            debugLog("[AnisetteServersManager] Remote server list was empty; keeping local list.")
+            return loadLocalServers()
+        }
         let localItems = loadLocalServers()
 
         var mergedItems: [AnisetteServerItem] = []

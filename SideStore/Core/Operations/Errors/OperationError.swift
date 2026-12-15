@@ -12,6 +12,9 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
     case noInstalledApps
     case noSources
     case notAuthenticated
+    case noDeveloperTeam
+    case certificateLimitReached
+    case signInTimedOut
     case timedOut
     case unableToConnectSideJIT
     case unableToRespondSideJITDevice
@@ -43,6 +46,13 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
     case pledgeInactive(appName: String)
     case SideJITIssue(error: String)
     case unknownUDID(reason: String)
+    // KazuSign: free-account limits and skipped refreshes must be
+    // explainable in Japanese instead of surfacing as raw portal /
+    // installd errors or silent no-ops.
+    case activeAppLimitReached(limit: Int)
+    case appIDLimitReached(available: Int, required: Int, earliestExpiration: Date?)
+    case appsRunning(appNames: String)
+    case insufficientStorage(requiredBytes: Int64, availableBytes: Int64)
 
     public static var cancelled: CancellationError { CancellationError() }
 
@@ -51,17 +61,23 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .noInstalledApps:
             return "更新対象のアプリがありません。"
         case .noSources:
-            return "There are no KazuSign sources."
+            return "ソースが登録されていません。"
         case .notAuthenticated:
             return "Apple IDにサインインしていません。設定からサインインしてください。"
+        case .noDeveloperTeam:
+            return "このApple IDには開発者チームがありません。無料のApple IDでも、Apple Developerサイトで一度サインインして利用規約に同意するとチームが作られます。同意してから、もう一度サインインしてください。"
+        case .certificateLimitReached:
+            return "署名証明書の上限に達しています。無料のApple IDでは有効な開発用証明書は1つまでです。既存の証明書を失効させるか、期限切れまで待ってください（失効させると、その証明書で署名したアプリは再署名するまで使えなくなります）。"
+        case .signInTimedOut:
+            return "Appleまたはanisetteサーバーから応答がありません（タイムアウト）。Wi-Fi接続を確認し、少し時間をおいてもう一度試してください。繰り返す場合は、設定でanisetteサーバーを変更してください。"
         case .timedOut:
-            return "処理がタイムアウトしました。Wi-FiとWireGuard（Loopback）がオンか確認して、もう一度試してください。"
+            return "処理がタイムアウトしました。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認して、もう一度試してください。"
         case .unableToConnectSideJIT:
             return "Unable to connect to SideJITServer. Please check that you are on the same Wi-Fi of and your Firewall has been set correctly on your server."
         case .unableToRespondSideJITDevice:
             return "SideJITServer is unable to connect to your iDevice. Please make sure you have paired your iDevice by running 'SideJITServer -y', or try refreshing SideJITServer from Settings."
         case .unknownResult:
-            return "The operation returned an unknown result."
+            return "処理結果を確認できませんでした。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認して、もう一度試してください。"
 
         case .cacheClearError(let errors):
             return "An error occurred while clearing the cache: \(errors.joined(separator: "\n"))"
@@ -76,37 +92,37 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .forbidden(let reason, _, _):
             return reason
         case .invalidApp(let reason):
-            return "The app is in an invalid format: \(reason)"
+            return "アプリの形式が正しくありません（\(reason)）。IPAファイルが壊れていないか確認して、入手し直してください。"
         case .invalidPairingFile(let reason):
             return "ペアリングファイルが無効です（\(reason)）。PCでペアリングファイルを作り直して取り込んでください。"
         case .invalidParameters(let msg):
-            return "Invalid parameters: \n\(msg)"
+            return "処理を続けられませんでした（\(msg)）。KazuSignを再起動してから、もう一度試してください。"
         case .invalidResponse(let reason):
-            return "Invalid server response: \(reason)"
+            return "サーバーから正しい応答が返りませんでした（\(reason)）。Wi-Fiに接続して、しばらく待ってからもう一度試してください。"
         case .invalidVPN(let reason):
-            return "WireGuard（Loopback）が有効になっていません（\(reason)）。WireGuardアプリでLoopbackトンネルをオンにしてから、もう一度試してください。"
+            return "WireGuard（「KazuSign」トンネル）が有効になっていません（\(reason)）。WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。"
         case .minimuxerNotStarted(let reason):
-            return "端末との接続がまだ開始されていません（\(reason)）。ペアリングファイルを取り込んで、WireGuard（Loopback）をオンにしてから試してください。"
+            return "端末との接続がまだ開始されていません（\(reason)）。ペアリングファイルを取り込んで、WireGuard（「KazuSign」トンネル）をオンにしてから試してください。"
         case .missingAppBundle(let reason):
-            return "The app bundle could not be found: \(reason)"
+            return "アプリ本体が見つかりませんでした（\(reason)）。IPAファイルが壊れていないか確認して、入手し直してください。"
         case .missingAppGroup(let name):
-            return "KazuSign's shared app group “\(name)” could not be accessed."
+            return "共有App Group「\(name)」にアクセスできませんでした。KazuSignを入れ直すか、PCのSideloadlyで署名し直してください。"
         case .missingInfoPlist(let reason):
-            return "The app's Info.plist could not be found: \(reason)"
+            return "アプリのInfo.plistが見つかりませんでした（\(reason)）。IPAファイルが壊れていないか確認してください。"
         case .missingProvisioningProfile(let reason):
-            return "A provisioning profile for the app could not be found: \(reason)"
+            return "プロビジョニングプロファイルが見つかりませんでした（\(reason)）。Apple IDにサインインし直してから、もう一度試してください。"
         case .missingUpdate(let appName):
-            return "No supported update could be found for “\(appName)”."
+            return "「\(appName)」の対応アップデートが見つかりませんでした。"
         case .noConnection(let reason):
             return "ネットワークに接続できません（\(reason)）。Wi-Fiに接続してから試してください。"
         case .noDevice(let reason):
-            return "端末に接続できません（\(reason)）。Wi-FiとWireGuard（Loopback）がオンか確認してください。"
+            return "端末に接続できません（\(reason)）。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。"
         case .noVPN(let reason):
-            return "WireGuard（Loopback）が有効になっていません（\(reason)）。WireGuardアプリでLoopbackトンネルをオンにしてから、もう一度試してください。"
+            return "WireGuard（「KazuSign」トンネル）が有効になっていません（\(reason)）。WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。"
         case .notReachable(let reason):
-            return reason.isEmpty ? "Device is not reachable at the specified IP or Endpoint." : reason
+            return reason.isEmpty ? "端末に接続できません。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。" : "端末に接続できません（\(reason)）。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。"
         case .openAppFailed(let name):
-            return "KazuSign was denied permission to launch \(name)."
+            return "「\(name)」を起動できませんでした。ホーム画面から直接起動してください。"
         case .pairingNotComplete(let reason):
             return "ペアリングファイルが必要です（\(reason)）。設定のペアリングファイル管理から取り込んでください。"
         case .pledgeInactive(let appName):
@@ -115,6 +131,24 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
             return "An error occurred while using SideJIT: \(error)"
         case .unknownUDID(let reason):
             return "端末を特定できませんでした（\(reason)）。ペアリングファイルを作り直して取り込んでください。"
+        case .activeAppLimitReached(let limit):
+            return "無料Apple IDでは同時に使えるアプリは\(limit)個までです（KazuSign自身を含みます）。使っていないアプリを非アクティブ化するか削除してから、もう一度試してください。"
+        case .appIDLimitReached(let available, let required, let earliestExpiration):
+            var message = "無料Apple IDのApp ID上限（週10個）に達しています。この操作にはあと\(required)個必要ですが、残りは\(available)個です。拡張機能を外して入れ直すか、不要なApp IDが期限切れになるまで待ってください。"
+            if let earliestExpiration {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "ja_JP")
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .short
+                message += "最も早く空くのは \(formatter.string(from: earliestExpiration)) ごろです。"
+            }
+            return message
+        case .appsRunning(let appNames):
+            return "実行中のため更新をスキップしました（\(appNames)）。アプリを閉じてから、もう一度更新してください。"
+        case .insufficientStorage(let requiredBytes, let availableBytes):
+            let required = ByteCountFormatter.string(fromByteCount: requiredBytes, countStyle: .file)
+            let available = ByteCountFormatter.string(fromByteCount: availableBytes, countStyle: .file)
+            return "空き容量が不足しています（必要: 約\(required)、空き: 約\(available)）。不要なアプリやファイルを削除してから、もう一度試してください。"
         }
     }
 
@@ -131,7 +165,7 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .invalidPairingFile:
             return "有効なペアリングファイルを取り込んでください。"
         case .invalidVPN, .noVPN:
-            return "WireGuardでLoopbackトンネルをオンにしてください。"
+            return "WireGuardで「KazuSign」トンネルをオンにしてください。"
         case .noConnection:
             return "Wi-Fiに接続してください。"
         default:

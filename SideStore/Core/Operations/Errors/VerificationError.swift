@@ -105,7 +105,7 @@ struct VerificationError: ALTLocalizedError
                 failureReason = firstLetter + failureReason.dropFirst()
             }
             
-            let localizedDescription = String(format: NSLocalizedString("This device is running iOS %@, but %@", comment: ""), deviceOSVersion.stringValue, failureReason)
+            let localizedDescription = "この端末はiOS \(deviceOSVersion.stringValue)です。\(failureReason)"
             return localizedDescription
             
         default: break
@@ -124,11 +124,11 @@ struct VerificationError: ALTLocalizedError
         case .mismatchedBundleIdentifiers:
             if let appBundleID = self.$app.bundleIdentifier, let bundleID = self.sourceBundleID
             {
-                return String(format: NSLocalizedString("The bundle ID “%@” does not match the one specified by the source (“%@”).", comment: ""), appBundleID, bundleID)
+                return "Bundle ID「\(appBundleID)」が、ソースで指定された「\(bundleID)」と一致しません。ソース側の情報が古い可能性があります。"
             }
             else
             {
-                return NSLocalizedString("The bundle ID does not match the one specified by the source.", comment: "")
+                return "Bundle IDがソースで指定されたものと一致しません。"
             }
             
         case .iOSVersionNotSupported:
@@ -136,21 +136,21 @@ struct VerificationError: ALTLocalizedError
             let deviceOSVersion = self.deviceOSVersion ?? ProcessInfo.processInfo.operatingSystemVersion
             
             guard let requiredOSVersion else {
-                return String(format: NSLocalizedString("%@ does not support iOS %@.", comment: ""), appName, deviceOSVersion.stringValue)
+                return "「\(appName)」はiOS \(deviceOSVersion.stringValue)に対応していません。"
             }
             
             if deviceOSVersion > requiredOSVersion
             {
                 // Device OS version is higher than maximum supported OS version.
                 
-                let failureReason = String(format: NSLocalizedString("%@ requires iOS %@ or earlier.", comment: ""), appName, requiredOSVersion.stringValue)
+                let failureReason = "「\(appName)」にはiOS \(requiredOSVersion.stringValue)以前が必要です。"
                 return failureReason
             }
             else
             {
                 // Device OS version is lower than minimum supported OS version.
                 
-                let failureReason = String(format: NSLocalizedString("%@ requires iOS %@ or later.", comment: ""), appName, requiredOSVersion.stringValue)
+                let failureReason = "「\(appName)」にはiOS \(requiredOSVersion.stringValue)以降が必要です。iOSをアップデートするか、対応バージョンのIPAを使ってください。"
                 return failureReason
             }
             

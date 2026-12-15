@@ -560,8 +560,8 @@ public extension UserDefaults
             #keyPath(UserDefaults.menuAnisetteList): AppConstants.Anisette.Servers.defaultSource,
             #keyPath(UserDefaults.menuAnisetteURL): AppConstants.Anisette.Servers.defaultServerURL,
             #keyPath(UserDefaults.isAnisetteOfflineMode): false,
-            #keyPath(UserDefaults.disableAnisetteRotation): false,
-            #keyPath(UserDefaults.useOnDeviceAnisette): true,
+            #keyPath(UserDefaults.disableAnisetteRotation): true, // KazuSign: rotation mixes ADI kinds sharing one adi.pb
+            #keyPath(UserDefaults.useOnDeviceAnisette): false, // KazuSign: on-device Android ADI identity is refused by Apple (503)
             #keyPath(UserDefaults.useLocalVPN): true,
             #keyPath(UserDefaults.acceptIPv6ConnectionConfig): false,
             #keyPath(UserDefaults.isAutoRetryRemotePairingPortEnabled): true,
@@ -594,7 +594,7 @@ public extension UserDefaults
             #keyPath(UserDefaults.isCellularRefreshEnabled): false,
             #keyPath(UserDefaults.turnOffDataShortcutName): "TurnOffData",
             #keyPath(UserDefaults.turnOnDataShortcutName): "TurnOnData",
-            #keyPath(UserDefaults.isPairingReset): true,
+            #keyPath(UserDefaults.isPairingReset): false, // KazuSign: default true hid externally placed pairing files forever; reset sets it explicitly
             #keyPath(UserDefaults.isDebugModeEnabled): false,
             #keyPath(UserDefaults.isDeviceRegistered): false,
 

@@ -32,7 +32,6 @@ struct ProfileManagementView: View {
     @State private var pendingImport: PendingProfileImport? = nil
     @State private var profileToEditOnPortal: ALTListedProvisioningProfile? = nil
     @State private var showAddOptions = false
-    @State private var navigateToPortalProfiles = false
 
     private var allowedImportTypes: [UTType] {
         [UTType(filenameExtension: "mobileprovision")].compactMap { $0 }
@@ -116,7 +115,7 @@ struct ProfileManagementView: View {
                         }
                     } else {
                         ForEach(filteredProfiles, id: \.uuid) { profile in
-                            NavigationLink(destination: ProvisioningProfileDetailView(profile: profile, profileURL: ProfileManager.shared.profileURL(for: profile.uuid), certificatesViewModel: certificatesViewModel)) {
+                            KazuPushLink(destination: ProvisioningProfileDetailView(profile: profile, profileURL: ProfileManager.shared.profileURL(for: profile.uuid), certificatesViewModel: certificatesViewModel), showsChevron: true) {
                                 ProfileManagementRowView(profile: profile, isRemote: viewModel.isRemoteProfile(profile), formatDate: formatDate)
                             }
                             #if !os(tvOS)
@@ -213,7 +212,7 @@ struct ProfileManagementView: View {
             viewModel.loadProfiles(isPullToRefresh: true)
         }
         #if !os(tvOS)
-        .fileImporter(
+        .kazuFileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: allowedImportTypes,
             allowsMultipleSelection: false
@@ -327,24 +326,13 @@ struct ProfileManagementView: View {
                 Task {
                     await devServicesViewModel.loadAll(presentingViewController: presentingViewController)
                 }
-                navigateToPortalProfiles = true
+                // NavigationLink is inert without a SwiftUI navigation
+                // container; push onto the UIKit stack instead. Reload
+                // local profiles when this screen reappears (onAppear).
+                KazuNavigator.push(ProfilesListView(viewModel: devServicesViewModel, presentingViewController: presentingViewController))
             }
             SwiftUI.Button("Cancel", role: .cancel) {}
         }
-        .onChange(of: navigateToPortalProfiles) { isActive in
-            if !isActive {
-                viewModel.loadProfiles(isPullToRefresh: true)
-            }
-        }
-        .background(
-            NavigationLink(
-                destination: ProfilesListView(viewModel: devServicesViewModel, presentingViewController: presentingViewController),
-                isActive: $navigateToPortalProfiles
-            ) {
-                EmptyView()
-            }
-            .hidden()
-        )
     }
 
     private func handleFileSelected(at url: URL) {
@@ -395,7 +383,7 @@ struct ProfileManagementView: View {
 
     private func shareProfile(_ profile: ALTProvisioningProfile) {
         let fileURL = ProfileManager.shared.profileURL(for: profile.uuid)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { viewModel.showToast("プロファイルファイルが見つかりませんでした"); return }
         #if !os(tvOS)
         profileToShareURL = fileURL
         #else

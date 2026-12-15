@@ -50,7 +50,7 @@ struct AppIDsListView: View {
                     }
                 } else {
                     ForEach(filteredAppIDs, id: \.identifier) { appID in
-                        NavigationLink(destination: AppIDDetailView(appID: appID, viewModel: viewModel, presentingViewController: presentingViewController)) {
+                        KazuPushLink(destination: AppIDDetailView(appID: appID, viewModel: viewModel, presentingViewController: presentingViewController), showsChevron: true) {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(appID.name.isEmpty ? "App ID" : appID.name)

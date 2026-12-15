@@ -493,7 +493,10 @@ final class AppManager: ObservableObject, @unchecked Sendable
             var plistData: Data?
             repeat {
                 let filename = try reader.currentFilename()
-                let components = filename.components(separatedBy: "/")
+                // Some IPAs prefix entries with "./"; tolerate that (and a
+                // leading "/") instead of falling back to the filename as
+                // a placeholder bundle ID.
+                let components = filename.components(separatedBy: "/").filter { !$0.isEmpty && $0 != "." }
                 if components.count == 3 && components[0] == "Payload" && components[1].hasSuffix(".app") && components[2] == "Info.plist" {
                     plistData = try reader.readCurrentFile()
                     break
@@ -567,8 +570,15 @@ final class AppManager: ObservableObject, @unchecked Sendable
             do {
                 try await self.pipelineRunner.perform(installedApps.map { .refresh($0) }, handler: pipelineHandler, group: actualGroup)
             } catch {
-                actualGroup.error = error
-                let results = Dictionary(uniqueKeysWithValues: installedApps.map { ($0.bundleIdentifier, Result<InstalledApp, Error>.failure(error)) })
+                // Cancellation here means the pipeline refused to start
+                // (already refreshing / nothing to do), not a user cancel;
+                // surface that in Japanese instead of a raw
+                // Swift.CancellationError in notifications/Shortcuts.
+                let mappedError: Error = (error is CancellationError)
+                    ? OperationError.forbidden(failureReason: "すでに更新中です。完了してから、もう一度試してください。")
+                    : error
+                actualGroup.error = mappedError
+                let results = Dictionary(uniqueKeysWithValues: installedApps.map { ($0.bundleIdentifier, Result<InstalledApp, Error>.failure(mappedError)) })
                 actualGroup.completionHandler?(results)
             }
         }
@@ -835,17 +845,17 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
         let localizedTitle: String
         switch operation
         {
-            case .install:    localizedTitle = String(format: NSLocalizedString("Failed to Install %@",        comment: ""), appName)
-            case .reinstall:  localizedTitle = String(format: NSLocalizedString("Failed to Reinstall %@",      comment: ""), appName)
-            case .refresh:    localizedTitle = String(format: NSLocalizedString("Failed to Refresh %@",        comment: ""), appName)
-            case .update:     localizedTitle = String(format: NSLocalizedString("Failed to Update %@",         comment: ""), appName)
-            case .activate:   localizedTitle = String(format: NSLocalizedString("Failed to Activate %@",       comment: ""), appName)
-            case .deactivate: localizedTitle = String(format: NSLocalizedString("Failed to Deactivate %@",     comment: ""), appName)
-            case .deleteApp:  localizedTitle = String(format: NSLocalizedString("Failed to Deactivate %@",     comment: ""), appName)
-            case .backup:     localizedTitle = String(format: NSLocalizedString("Failed to Backup %@",         comment: ""), appName)
-            case .restore:    localizedTitle = String(format: NSLocalizedString("Failed to Restore %@ Backup", comment: ""), appName)
-            case .resign:     localizedTitle = String(format: NSLocalizedString("Failed to Resign %@",         comment: ""), appName)
-            case .removeApp, .removeDeactivatedApp: localizedTitle = String(format: NSLocalizedString("Failed to Remove %@", comment: ""), appName)
+            case .install:    localizedTitle = "「\(appName)」をインストールできませんでした"
+            case .reinstall:  localizedTitle = "「\(appName)」を入れ直せませんでした"
+            case .refresh:    localizedTitle = "「\(appName)」を更新できませんでした"
+            case .update:     localizedTitle = "「\(appName)」をアップデートできませんでした"
+            case .activate:   localizedTitle = "「\(appName)」を有効化できませんでした"
+            case .deactivate: localizedTitle = "「\(appName)」を非アクティブ化できませんでした"
+            case .deleteApp:  localizedTitle = "「\(appName)」を削除できませんでした"
+            case .backup:     localizedTitle = "「\(appName)」をバックアップできませんでした"
+            case .restore:    localizedTitle = "「\(appName)」のバックアップを復元できませんでした"
+            case .resign:     localizedTitle = "「\(appName)」を再署名できませんでした"
+            case .removeApp, .removeDeactivatedApp: localizedTitle = "「\(appName)」を削除できませんでした"
         }
         
         let nsError = error as NSError

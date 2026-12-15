@@ -353,7 +353,7 @@ public final class StorageExplorerViewModel: ObservableObject {
                 }
             } catch {
                 Task { @MainActor in
-                    self.activeAlert = .error("Failed to rename \(item.name): \(error.localizedDescription)")
+                    self.activeAlert = .error("「\(item.name)」の名前を変更できませんでした: \(error.localizedDescription)")
                 }
             }
         }
@@ -395,7 +395,7 @@ public final class StorageExplorerViewModel: ObservableObject {
                 self.isSelectionMode = false
                 self.loadContents()
                 if !errors.isEmpty {
-                    self.activeAlert = .error("Errors renaming items:\n" + errors.joined(separator: "\n"))
+                    self.activeAlert = .error("名前の変更でエラーが発生しました:\n" + errors.joined(separator: "\n"))
                 }
             }
         }
@@ -452,14 +452,21 @@ public final class StorageExplorerViewModel: ObservableObject {
     }
     
     private func presentNextConflict() {
-        guard let next = pendingConflicts.first else {
-            self.currentConflict = nil
-            self.loadContents()
-            return
+        // Delay: called from an alert button, and presenting the next
+        // alert while the previous one dismisses silently drops it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            guard let next = self.pendingConflicts.first else {
+                self.currentConflict = nil
+                self.loadContents()
+                return
+            }
+            self.currentConflict = next
+            if self.conflictNewNameInput.isEmpty || self.conflictNewNameInput == next.existingName {
+                self.conflictNewNameInput = next.existingName
+            }
+            self.activeAlert = .pasteConflict(next)
         }
-        self.currentConflict = next
-        self.conflictNewNameInput = next.existingName
-        self.activeAlert = .pasteConflict(next)
     }
     
     public func resolveConflictWithNewName() {
@@ -470,8 +477,19 @@ public final class StorageExplorerViewModel: ObservableObject {
         
         let destURL = conflict.destinationDirectory.appendingPathComponent(trimmed)
         if FileManager.default.fileExists(atPath: destURL.path) {
-            // Name still conflicts!
-            self.activeAlert = .error("A file named “\(trimmed)” already exists in this folder. Please choose a different name.")
+            // Name still conflicts. Keep the conflict alert open and
+            // suggest a free name instead of swapping to an error
+            // alert, which stranded the remaining conflict queue.
+            let base = (trimmed as NSString).deletingPathExtension
+            let ext = (trimmed as NSString).pathExtension
+            var candidate = trimmed
+            var suffix = 2
+            while FileManager.default.fileExists(atPath: conflict.destinationDirectory.appendingPathComponent(candidate).path) {
+                candidate = ext.isEmpty ? "\(base) \(suffix)" : "\(base) \(suffix).\(ext)"
+                suffix += 1
+            }
+            self.conflictNewNameInput = candidate
+            self.presentNextConflict()
             return
         }
         
@@ -484,6 +502,7 @@ public final class StorageExplorerViewModel: ObservableObject {
         if !pendingConflicts.isEmpty {
             pendingConflicts.removeFirst()
         }
+        self.conflictNewNameInput = ""
         self.presentNextConflict()
     }
     

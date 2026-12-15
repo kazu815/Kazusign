@@ -137,20 +137,23 @@ class SideSignConfigurationViewModel: ObservableObject {
             let headers = try await SideSignConfigManager.shared.importFromFile(url: url)
             applyHeadersToState(headers)
             updateRawEditableJSON()
-            showToast(text: "Imported successfully", detailText: url.lastPathComponent)
+            showToast(text: "読み込みました", detailText: url.lastPathComponent)
         } catch {
-            showToast(text: "Import Failed", error: error)
+            showToast(text: "読み込みに失敗しました", error: error)
         }
     }
 
     func exportJSON() async -> URL? {
-        guard let data = await SideSignConfigManager.shared.exportConfigData() else { return nil }
+        guard let data = await SideSignConfigManager.shared.exportConfigData() else {
+            showToast(text: "書き出せる設定がありません", detailText: "先に設定を保存してください")
+            return nil
+        }
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("sidesign-config.json")
         do {
             try data.write(to: tempURL, options: .atomic)
             return tempURL
         } catch {
-            showToast(text: "Export Failed", error: error)
+            showToast(text: "書き出しに失敗しました", error: error)
             return nil
         }
     }
@@ -465,7 +468,7 @@ struct SideSignConfigurationView: View {
             }
         )
         #if !os(tvOS)
-        .fileImporter(
+        .kazuFileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false

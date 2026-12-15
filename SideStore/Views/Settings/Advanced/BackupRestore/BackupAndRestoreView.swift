@@ -70,53 +70,6 @@ struct BackupAndRestoreView: View {
                     .cornerRadius(14)
                 }
                 
-                #if DEBUG
-                // Section 2: Sources Data
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("SOURCES DATA")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.6))
-                        .padding(.horizontal, 16)
-                    
-                    VStack(spacing: 0) {
-                        SwiftUI.Button(action: {
-                            print("[BackupAndRestoreView] Import Sources tapped")
-                        }) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "square.and.arrow.down")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Text("Import Sources")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundColor(.white)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(height: 50)
-                        }
-                        
-                        divider
-                        
-                        SwiftUI.Button(action: {
-                            print("[BackupAndRestoreView] Export Sources tapped")
-                        }) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Text("Export Sources")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundColor(.white)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(height: 50)
-                        }
-                    }
-                    .background(Color.settingsRowBackground)
-                    .cornerRadius(14)
-                }
-                #endif
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
@@ -128,30 +81,37 @@ struct BackupAndRestoreView: View {
         .navigationBarTitleDisplayMode(.large)
         #endif
         .sheet(isPresented: $showingImportFilePicker) {
-            DocumentPickerView(contentTypes: [UTType(filenameExtension: "sideconf") ?? .data]) { url in
+            DocumentPickerView(contentTypes: [UTType(filenameExtension: "sideconf") ?? .data, .data]) { url in
+                // Dismiss the picker sheet first; previously it stayed
+                // open and the password alert was lost behind it.
+                showingImportFilePicker = false
                 guard let url = url else { return }
                 do {
                     _ = url.startAccessingSecurityScopedResource()
                     defer { url.stopAccessingSecurityScopedResource() }
                     let data = try Data(contentsOf: url)
-                    self.importedData = data
-                    self.importFilePassword = ""
-                    self.showingImportPasswordAlert = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self.importedData = data
+                        self.importFilePassword = ""
+                        self.showingImportPasswordAlert = true
+                    }
                 } catch {
-                    showAlert(title: "Import Error", message: error.localizedDescription)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        showAlert(title: "読み込みエラー", message: error.localizedDescription)
+                    }
                 }
             }
         }
-        .alert("Decrypt Backup", isPresented: $showingImportPasswordAlert) {
-            SecureField("File Password", text: $importFilePassword)
-            SwiftUI.Button("Decrypt") {
+        .alert("バックアップを復号", isPresented: $showingImportPasswordAlert) {
+            SecureField("ファイルのパスワード", text: $importFilePassword)
+            SwiftUI.Button("読み込む") {
                 performImportDecrypt()
             }
             SwiftUI.Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Enter the password used to encrypt this backup file.")
+            Text("このバックアップファイルの暗号化に使ったパスワードを入力してください。読み込むと現在のアカウントと証明書は置き換えられます。")
         }
-        .alert("Apple ID Password", isPresented: $showingApplePasswordAlert) {
+        .alert("Apple IDのパスワード", isPresented: $showingApplePasswordAlert) {
             SecureField("Password", text: $applePasswordInput)
             SwiftUI.Button("Sign In") {
                 performAppleSignIn()
@@ -159,9 +119,9 @@ struct BackupAndRestoreView: View {
             SwiftUI.Button("Cancel", role: .cancel) {}
         } message: {
             if let email = importedAccount?.email {
-                Text("Please enter Apple ID password for \(email) to complete sign-in.")
+                Text("\(email) のApple IDパスワードを入力してください。")
             } else {
-                Text("Please enter your Apple ID password to complete sign-in.")
+                Text("Apple IDのパスワードを入力してください。")
             }
         }
         .alert(alertTitle, isPresented: $showingMessageAlert) {
@@ -203,23 +163,28 @@ struct BackupAndRestoreView: View {
             let includeApplePassword = alertVC.isIncludePasswordChecked
             
             guard !filePassword.isEmpty else {
-                showAlert(title: "Export Error", message: "File password cannot be empty.")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showAlert(title: "書き出しエラー", message: "ファイルのパスワードを入力してください。") }
                 return
             }
             
             do {
                 let encryptedData = try ImportExport.exportAccount(password: filePassword, includeApplePassword: includeApplePassword)
-                guard AuthManager.shared.currentAppleID != nil else { return }
+                guard AuthManager.shared.currentAppleID != nil else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showAlert(title: "書き出しエラー", message: "サインイン中のアカウントがありません。") }
+                    return
+                }
                 
                 let tempDir = FileManager.default.temporaryDirectory
                 let fileURL = tempDir.appendingPathComponent(AppConstants.accountConfigurationFileName)
                 try encryptedData.write(to: fileURL)
                 
-                DispatchQueue.main.async {
+                // Wait for the UIKit alert to dismiss, otherwise the
+                // share sheet presentation can be silently dropped.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     self.exportFileURL = fileURL
                 }
             } catch {
-                showAlert(title: "Export Error", message: error.localizedDescription)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showAlert(title: "書き出しエラー", message: error.localizedDescription) }
             }
         }
         
@@ -232,28 +197,39 @@ struct BackupAndRestoreView: View {
     }
     
     private func performImportDecrypt() {
-        guard let data = importedData, !importFilePassword.isEmpty else { return }
+        guard let data = importedData else {
+            showAlert(title: "読み込みエラー", message: "ファイルが選択されていません。")
+            return
+        }
+        guard !importFilePassword.isEmpty else {
+            showAlert(title: "パスワードが空です", message: "ファイルのパスワードを入力してください。")
+            return
+        }
         Task { @MainActor in
             do {
                 let account = try await ImportExport.importAccount(data, filePassword: importFilePassword)
                 self.importedAccount = account
                 
                 if let pass = account.password, !pass.isEmpty {
-                    showAlert(title: "Account Imported", message: "Account \(account.email) imported successfully!")
+                    showAlert(title: "読み込み完了", message: "\(account.email) を読み込みました。")
                 } else {
                     self.applePasswordInput = ""
                     self.showingApplePasswordAlert = true
                 }
             } catch {
-                showAlert(title: "Import Error", message: error.localizedDescription)
+                showAlert(title: "読み込みエラー", message: error.localizedDescription)
             }
         }
     }
     
     private func performAppleSignIn() {
-        guard let account = importedAccount, !applePasswordInput.isEmpty else { return }
+        guard let account = importedAccount else { return }
+        guard !applePasswordInput.isEmpty else {
+            showAlert(title: "パスワードが空です", message: "Apple IDのパスワードを入力してください。")
+            return
+        }
         AuthManager.shared.password = applePasswordInput
-        showAlert(title: "Account Imported", message: "Account \(account.email) imported successfully!")
+        showAlert(title: "読み込み完了", message: "\(account.email) を読み込みました。")
     }
 
     private func showAlert(title: String, message: String) {

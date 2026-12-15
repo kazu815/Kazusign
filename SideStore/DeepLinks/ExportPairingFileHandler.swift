@@ -15,7 +15,7 @@ public enum ExportPairingFileHandler {
               let data = pairingContent.data(using: .utf8) else {
             debugLog("[ExportPairingFileHandler] Failed to find active pairing file")
             if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Failed to find Pairing File!", comment: ""), detailText: nil)
+                let toast = ToastView(text: "ペアリングファイルがありません", detailText: "設定のペアリングファイル管理から取り込んでください。")
                 toast.show(in: topVC)
             }
             return
@@ -27,7 +27,7 @@ public enum ExportPairingFileHandler {
         guard let encodedCert = base64encodedCert.addingPercentEncoding(withAllowedCharacters: allowedQueryParamAndKey) else {
             debugLog("[ExportPairingFileHandler] Failed to encode pairing file")
             if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Failed to encode pairingFile!", comment: ""), detailText: nil)
+                let toast = ToastView(text: "ペアリングファイルを書き出せませんでした", detailText: nil)
                 toast.show(in: topVC)
             }
             return
@@ -36,15 +36,26 @@ public enum ExportPairingFileHandler {
         let urlStr = "\(urlname)://pairingFile?data=$(BASE64_PAIRING)"
         let finished = urlStr.replacingOccurrences(of: "$(BASE64_PAIRING)", with: encodedCert, options: .literal, range: nil)
 
-        debugLog("[ExportPairingFileHandler] Opening callback URL: \(finished)")
+        debugLog("[ExportPairingFileHandler] Opening callback URL for scheme: \(urlname)")
         guard let callbackUrl = URL(string: finished) else {
             debugLog("[ExportPairingFileHandler] Failed to initialize callback URL")
             if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Failed to initialize callback URL!", comment: ""), detailText: nil)
+                let toast = ToastView(text: "相手のアプリを開けませんでした", detailText: nil)
                 toast.show(in: topVC)
             }
             return
         }
-        UIApplication.shared.open(callbackUrl)
+        // KazuSign: a missing callback app used to fail silently.
+        UIApplication.shared.open(callbackUrl, options: [:]) { success in
+            guard !success else { return }
+            Task { @MainActor in
+                if let topVC = UIApplication.shared.topViewController() {
+                    ToastView(
+                        text: "相手のアプリを開けませんでした",
+                        detailText: "連携先のアプリがインストールされているか確認してください。"
+                    ).show(in: topVC)
+                }
+            }
+        }
     }
 }

@@ -45,14 +45,21 @@ public enum InstallAppDialog {
         case .prompt:
             #if !os(tvOS)
             let alertController = UIAlertController(
-                title: NSLocalizedString("Install App", comment: ""),
+                title: "アプリをインストール",
                 message: nil,
                 preferredStyle: .actionSheet
             )
             if let popover = alertController.popoverPresentationController {
-                popover.barButtonItem = barButtonItem
+                // iPad action sheets crash without a popover anchor.
+                if let barButtonItem {
+                    popover.barButtonItem = barButtonItem
+                } else {
+                    popover.sourceView = presentingVC.view
+                    popover.sourceRect = CGRect(x: presentingVC.view.bounds.midX, y: presentingVC.view.bounds.midY, width: 0, height: 0)
+                    popover.permittedArrowDirections = []
+                }
             }
-            alertController.addAction(UIAlertAction(title: NSLocalizedString("Choose from Files", comment: ""), style: .default) { _ in
+            alertController.addAction(UIAlertAction(title: "ファイルから選ぶ", style: .default) { _ in
                 onChooseFiles()
             })
             #else
@@ -66,10 +73,10 @@ public enum InstallAppDialog {
             })
             #endif
             
-            alertController.addAction(UIAlertAction(title: NSLocalizedString("Install from URL", comment: ""), style: .default) { _ in
+            alertController.addAction(UIAlertAction(title: "URLからインストール", style: .default) { _ in
                 self.presentURLInputDialog(from: presentingVC, onConfirm: onConfirm)
             })
-            alertController.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
+            alertController.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
             
             presentingVC.present(alertController, animated: true)
 
@@ -86,8 +93,8 @@ public enum InstallAppDialog {
         onConfirm: @escaping (URL) -> Void
     ) {
         let alert = UIAlertController(
-            title: NSLocalizedString("Install from URL", comment: ""),
-            message: NSLocalizedString("Enter the URL of the .ipa file to install.", comment: ""),
+            title: "URLからインストール",
+            message: "インストールする.ipaファイルのURLを入力してください。",
             preferredStyle: .alert
         )
         
@@ -99,15 +106,15 @@ public enum InstallAppDialog {
             textField.clearButtonMode = .whileEditing
         }
         
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel))
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Continue", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alert.addAction(UIAlertAction(title: "続ける", style: .default) { _ in
             guard let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
                   let url = URL(string: text),
                   let scheme = url.scheme?.lowercased(),
                   (scheme == "http" || scheme == "https") else {
                 let errorAlert = UIAlertController(
-                    title: NSLocalizedString("Invalid URL", comment: ""),
-                    message: NSLocalizedString("Please enter a valid HTTP or HTTPS URL.", comment: ""),
+                    title: "URLが正しくありません",
+                    message: "正しいHTTPまたはHTTPSのURLを入力してください。",
                     preferredStyle: .alert
                 )
                 errorAlert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
@@ -132,9 +139,9 @@ public enum InstallAppDialog {
         let message: String
         if ipaURL.isFileURL {
             let appName = ipaURL.deletingPathExtension().lastPathComponent
-            message = String(format: NSLocalizedString("Do you want to continue? This will install \"%@\".", comment: ""), appName)
+            message = String(format: "「%@」をインストールします。続けますか？", appName)
         } else {
-            message = String(format: NSLocalizedString("Do you want to continue? This will download and install from:\n%@", comment: ""), ipaURL.absoluteString)
+            message = String(format: "次のURLからダウンロードしてインストールします。続けますか？\n%@", ipaURL.absoluteString)
         }
         
         self.presentConfirmation(
@@ -151,7 +158,7 @@ public enum InstallAppDialog {
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void = {}
     ) {
-        let message = String(format: NSLocalizedString("Do you want to continue? This will install \"%@\".", comment: ""), storeApp.name)
+        let message = String(format: "「%@」をインストールします。続けますか？", storeApp.name)
         self.presentConfirmation(
             message: message,
             from: presentingViewController,
@@ -166,7 +173,7 @@ public enum InstallAppDialog {
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void = {}
     ) {
-        let message = String(format: NSLocalizedString("Do you want to continue? This will reinstall \"%@\".", comment: ""), installedApp.name)
+        let message = String(format: "「%@」を再インストールします。続けますか？", installedApp.name)
         self.presentConfirmation(
             message: message,
             from: presentingViewController,
@@ -186,22 +193,23 @@ public enum InstallAppDialog {
             return
         }
         
-        let rootVC = presentingViewController ?? UIApplication.shared.topViewController()
-        guard let presentingVC = rootVC else {
+        // Present from the topmost view controller: presenting from a
+        // covered view controller silently fails.
+        guard let presentingVC = UIApplication.shared.topViewController() ?? presentingViewController else {
             onCancel()
             return
         }
         
         let alert = UIAlertController(
-            title: NSLocalizedString("Install App", comment: ""),
+            title: "アプリをインストール",
             message: message,
             preferredStyle: .alert
         )
         
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Install", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "インストール", style: .default) { _ in
             onConfirm()
         })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
             onCancel()
         })
         

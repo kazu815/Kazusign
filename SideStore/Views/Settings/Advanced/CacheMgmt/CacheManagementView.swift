@@ -53,12 +53,12 @@ struct CacheManagementView: View {
                                 CacheItemRow(item: item, onExport: {
                                     viewModel.activeExportURL = item.url
                                 }, onDelete: {
-                                    viewModel.deleteItem(item)
+                                    viewModel.itemToDelete = item
                                 })
                             }
                             .onDelete { indexSet in
                                 if let index = indexSet.first {
-                                    viewModel.deleteItem(viewModel.resignedApps[index])
+                                    viewModel.itemToDelete = viewModel.resignedApps[index]
                                 }
                             }
                         }
@@ -91,17 +91,17 @@ struct CacheManagementView: View {
         }
         .alert(isPresented: $viewModel.showErrorAlert) {
             Alert(
-                title: Text("Error"),
-                message: Text(viewModel.errorMessage ?? "An unknown error occurred."),
+                title: Text("エラー"),
+                message: Text(viewModel.errorMessage ?? "不明なエラーが発生しました。"),
                 dismissButton: .default(Text("OK"))
             )
         }
         .alert(isPresented: $viewModel.showDeleteAlert) {
             let appName = viewModel.itemToDelete?.name ?? "this app"
             return Alert(
-                title: Text("Delete Cached App?"),
-                message: Text("If deleted, KazuSign will require the original IPA file during reinstall, backup, resign, or refresh procedures. Are you sure you want to delete the cached app bundle for “\(appName)” ?"),
-                primaryButton: .destructive(Text("Delete")) {
+                title: Text("キャッシュを削除しますか？"),
+                message: Text("削除すると、再インストール・バックアップ・再署名・更新のときに元のIPAファイルが必要になります。「\(appName)」のキャッシュを削除しますか？"),
+                primaryButton: .destructive(Text("削除")) {
                     if let item = viewModel.itemToDelete {
                         viewModel.deleteItem(item)
                     }

@@ -209,28 +209,35 @@ class ImportExport {
                 return completionHandler(.failure( OperationError.cancelled))
             }
             
-            // resolve symlinks if any, so that prefix match works
-            let appUserDataDir = FileManager.default.documentsDirectory.resolvingSymlinksInPath()
-            let tempDir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-            let isAllowedPath = selectedURL.resolvingSymlinksInPath().path.hasPrefix(appUserDataDir.path) || selectedURL.resolvingSymlinksInPath().path.hasPrefix(tempDir.path)
-            guard isAllowedPath else {
-                return completionHandler(.failure(
-                    OperationError.forbidden(failureReason: "Selected backup data directory is not within the app's user data directory"))
-                )
+            // Files picked outside the app container (the normal case
+            // for a raw folder) need security-scoped access. The old
+            // path-prefix check rejected exactly those selections, so
+            // raw import could never succeed from the Files app.
+            let accessing = selectedURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { selectedURL.stopAccessingSecurityScopedResource() }
             }
-            
+
+            let backupBakURL = Self.getPreviousBackupURL(backupURL)
+            let hadPreviousBackup = FileManager.default.fileExists(atPath: backupURL.path)
             do {
                 // Rename existing backup contents to `<foldername>.bak`.
                 try Self.renameBackupContents(at: backupURL)
-                
+
                 // Import the contents of the selected folder into the backup directory.
                 try Self.importBackupContents(from: selectedURL, to: backupURL)
-                
+
                 debugLog("Backup imported successfully to: \(backupURL.path)")
                 return completionHandler(.success(()))
             } catch {
                 debugLog("Backup Error: \(error)")
-                return completionHandler(.failure( OperationError.invalidParameters(error.localizedDescription)))
+                // Roll back: restore the previous backup so a failed
+                // import does not leave the app with no backup.
+                if hadPreviousBackup, FileManager.default.fileExists(atPath: backupBakURL.path) {
+                    try? FileManager.default.removeItem(at: backupURL)
+                    try? FileManager.default.moveItem(at: backupBakURL, to: backupURL)
+                }
+                return completionHandler(.failure(OperationError.invalidParameters("バックアップを読み込めませんでした: \(error.localizedDescription)")))
             }
         }
 

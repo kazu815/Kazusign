@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import CoreData
 import UniformTypeIdentifiers
 import SideSign
 
@@ -139,7 +140,47 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         let appBundle = try await downloadIPA(from: sourceURL)
-        
+
+        // KazuSign: direct IPA/URL installs (AnyApp) start with a
+        // filename-derived placeholder bundle ID when metadata could not
+        // be read up front (always the case for remote URLs). Verification
+        // then compared the real ID against the filename and every URL
+        // install dead-ended with a bundle-ID mismatch. Adopt the real ID
+        // from the downloaded bundle; source installs (AppVersion) keep
+        // the source-declared ID and its verification.
+        if app is AnyApp, self.context.appVersion == nil,
+           appBundle.bundleIdentifier != self.context.bundleIdentifier {
+            debugLog("[DownloadAppOperation] Adopting bundle ID '\(appBundle.bundleIdentifier)' (was placeholder '\(self.context.bundleIdentifier)')")
+            self.context.bundleIdentifier = appBundle.bundleIdentifier
+
+            // Anti-split: if this app is already managed under a locked
+            // resigned ID, a team change must stop here too (preflight
+            // could not key the check off the placeholder ID).
+            if let locked = KazuSignAntiSplitGuard.lockedResignedBundleID(forOriginalBundleID: appBundle.bundleIdentifier) {
+                let team = try await AuthManager.shared.getAuthenticatedTeam()
+                let candidate = self.context.customBundleIdentifier.map { "\($0).\(team.identifier)" }
+                    ?? "\(appBundle.bundleIdentifier).\(team.identifier)"
+                let dbContext = self.context.dbBackgroundContext
+                var hasRecord = false
+                dbContext.performAndWait {
+                    let request = InstalledApp.fetchRequest() as! NSFetchRequest<InstalledApp>
+                    request.predicate = NSPredicate(format: "%K == %@", #keyPath(InstalledApp.bundleIdentifier), appBundle.bundleIdentifier)
+                    hasRecord = ((try? dbContext.fetch(request).first) != nil)
+                }
+                if hasRecord, let warning = KazuSignAntiSplitGuard.validate(
+                    originalBundleID: appBundle.bundleIdentifier,
+                    candidateResignedBundleID: candidate
+                ) {
+                    // Append-team-off installs lock the bare/custom ID;
+                    // only stop when the lock is team-suffixed for another
+                    // team, which is the actual split case.
+                    if locked != appBundle.bundleIdentifier, locked != self.context.customBundleIdentifier {
+                        throw OperationError.invalidApp(reason: warning)
+                    }
+                }
+            }
+        }
+
         if self.context.bundleIdentifier == StoreApp.dolphinAppID, self.context.bundleIdentifier != appBundle.bundleIdentifier {
             // Manually update the app's bundle identifier to match the one specified in the source.
             // This allows people who previously installed the app to still update and refresh normally.
@@ -184,7 +225,19 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         try FileManager.default.createDirectory(at: self.temporaryDirectory, withIntermediateDirectories: true, attributes: nil)
-        
+
+        // KazuSign: installing copies/unpacks the IPA several times
+        // (unzip, staged bundle, resigned IPA). Without a check, low
+        // storage surfaced mid-pipeline as a raw Cocoa error.
+        if resourceValues.isDirectory != true,
+           let fileSize = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           let capacity = try? self.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage {
+            let required = Int64(fileSize) * 3 + 100 * 1024 * 1024
+            if capacity < required {
+                throw OperationError.insufficientStorage(requiredBytes: required, availableBytes: capacity)
+            }
+        }
+
         let appBundleURL: URL
         
         if resourceValues.isDirectory == true {
@@ -197,7 +250,13 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             try FileManager.default.copyItem(at: fileURL, to: appBundleURL)
         } else {
             // File, so assuming this is a .ipa file.
-            appBundleURL = try FileManager.default.unzipAppBundle(at: fileURL, toDirectory: self.temporaryDirectory)
+            do {
+                appBundleURL = try FileManager.default.unzipAppBundle(at: fileURL, toDirectory: self.temporaryDirectory)
+            } catch let error as OperationError {
+                throw error
+            } catch {
+                throw OperationError.invalidApp(reason: "IPAを展開できませんでした。ファイルが壊れているか、IPA形式ではありません（\(error.localizedDescription)）")
+            }
             
             // Use context's temporaryDirectory to ensure .ipa isn't deleted before we're done installing.
             let ipaURL = self.context.temporaryDirectory.appendingPathComponent("App.ipa")
@@ -364,13 +423,11 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
         defer { session.finishTasksAndInvalidate() }
         if let resp = downloadTask.response as? HTTPURLResponse {
             debugLog("[DownloadAppOperation] downloadFile: completed with status \(resp.statusCode) at \(location.path)")
-            if resp.statusCode == 403 {
-                finish(with: .failure(URLError(.noPermissionsToReadFile)))
-                return
-            }
-            if resp.statusCode == 404 {
-                let error = CocoaError(.fileNoSuchFile, userInfo: [NSURLErrorKey: downloadTask.originalRequest?.url ?? location])
-                finish(with: .failure(error))
+            // Any non-2xx body (login page, error HTML, ...) is not an
+            // IPA; previously only 403/404 were handled and the rest
+            // failed later as an opaque unzip error.
+            guard (200...299).contains(resp.statusCode) else {
+                finish(with: .failure(OperationError.invalidResponse(reason: "HTTP \(resp.statusCode)。URLが正しいか、ログインが必要なリンクでないか確認してください")))
                 return
             }
         }

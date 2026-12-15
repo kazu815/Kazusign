@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UniformTypeIdentifiers
+import SideSign
 
 private extension Color {
     static let settingsRowBackground = Color.white.opacity(0.15)
@@ -81,6 +82,14 @@ class AnisetteDataViewModel: ObservableObject {
     
     func save() async {
         AnisetteConfigManager.shared.isOfflineMode = isOfflineMode
+        // Empty fields mean "use the default" (previously the Save
+        // button was simply disabled with no explanation).
+        if clientInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            clientInfo = AppConstants.Anisette.defaultClientInfo
+        }
+        if userAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            userAgent = AppConstants.Anisette.defaultUserAgent
+        }
         let config = AnisetteConfig(
             clientInfo: clientInfo,
             userAgent: userAgent,
@@ -105,7 +114,12 @@ class AnisetteDataViewModel: ObservableObject {
         
         do {
             let config = try Foundation.JSONDecoder().decode(AnisetteConfig.self, from: data)
-            
+            guard !config.clientInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !config.userAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showToast(text: "保存できません", detailText: "clientInfoとuserAgentは空にできません。デフォルトに戻す場合はResetを使ってください。")
+                return
+            }
+
             clientInfo = config.clientInfo
             userAgent = config.userAgent
             customDeviceID = config.customDeviceID ?? ""
@@ -135,7 +149,9 @@ class AnisetteDataViewModel: ObservableObject {
         customRoutingInfo = ""
         customXcodeVersion = ""
         updateRawEditableJSON()
-        await save()
+        // KazuSign: do NOT call save() here; that re-saved the defaults
+        // as custom values and froze them against future default
+        // changes (this is how the 503-causing values could persist).
         showToast(text: "Reset to default configuration.")
     }
     
@@ -162,20 +178,23 @@ class AnisetteDataViewModel: ObservableObject {
             customRoutingInfo = config.customRoutingInfo ?? ""
             customXcodeVersion = config.customXcodeVersion ?? ""
             updateRawEditableJSON()
-            showToast(text: "Imported successfully", detailText: url.lastPathComponent)
+            showToast(text: "読み込みました", detailText: url.lastPathComponent)
         } catch {
-            showToast(text: "Import Failed", error: error)
+            showToast(text: "読み込みに失敗しました", error: error)
         }
     }
     
     func exportJSON() async -> URL? {
-        guard let data = await AnisetteConfigManager.shared.exportConfigData() else { return nil }
+        guard let data = await AnisetteConfigManager.shared.exportConfigData() else {
+            showToast(text: "書き出せる設定がありません", detailText: "先に設定を保存してください")
+            return nil
+        }
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("anisette-config.json")
         do {
             try data.write(to: tempURL, options: .atomic)
             return tempURL
         } catch {
-            showToast(text: "Export Failed", error: error)
+            showToast(text: "書き出しに失敗しました", error: error)
             return nil
         }
     }
@@ -194,7 +213,11 @@ class AnisetteDataViewModel: ObservableObject {
             var request = URLRequest(url: clientInfoURL)
             request.timeoutInterval = 10
             
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let httpResponse = response as? HTTPURLResponse,
+               !(200...299).contains(httpResponse.statusCode) {
+                throw NSError(domain: "AnisetteDataViewModel", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: "サーバーがエラー（HTTP \(httpResponse.statusCode)）を返しました。anisetteサーバーを変更して試してください。"])
+            }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: String] else {
                 throw NSError(domain: "AnisetteDataViewModel", code: -2, userInfo: [NSLocalizedDescriptionKey: "Server response is not a valid JSON."])
             }
@@ -229,10 +252,16 @@ class AnisetteDataViewModel: ObservableObject {
             return nil
         }
         
-        if let val = getValue(forKeys: ["client_info", "clientInfo", "X-Mme-Client-Info"]) {
-            clientInfo = val
+        // KazuSign: never adopt values Apple edge-drops with HTTP
+        // 503 ("<macOS;" spelling, Xcode client), even if the server
+        // still returns them; rewrite the spelling like Apple's own
+        // frameworks send it.
+        if let val = getValue(forKeys: ["client_info", "clientInfo", "X-Mme-Client-Info"]),
+           !val.contains("com.apple.dt.Xcode") {
+            clientInfo = val.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
         }
-        if let val = getValue(forKeys: ["user_agent", "userAgent", "User-Agent"]) {
+        if let val = getValue(forKeys: ["user_agent", "userAgent", "User-Agent"]),
+           val != Constants.Anisette.defaultUserAgent {
             userAgent = val
         }
         if let val = getValue(forKeys: ["custom_device_id", "customDeviceID", "X-Mme-Device-Id", "deviceUniqueIdentifier"]) {
@@ -450,7 +479,7 @@ struct AnisetteDataView: View {
                         .background(Color.accentColor)
                         .cornerRadius(14)
                     }
-                    .disabled(viewModel.clientInfo.isEmpty || viewModel.userAgent.isEmpty)
+                    // Empty fields save as the defaults; see save().
                 } else {
                     // RAW JSON VIEW
                     VStack(alignment: .leading, spacing: 8) {
@@ -689,7 +718,7 @@ struct AnisetteDataView: View {
             }
         )
         #if !os(tvOS)
-        .fileImporter(
+        .kazuFileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false

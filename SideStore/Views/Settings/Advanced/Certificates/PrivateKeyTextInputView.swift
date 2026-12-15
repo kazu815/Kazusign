@@ -122,7 +122,7 @@ struct PrivateKeyTextInputView: View {
                 }
             }
             #if !os(tvOS)
-            .fileImporter(
+            .kazuFileImporter(
                 isPresented: $showFilePicker,
                 allowedContentTypes: allowedKeyImportTypes,
                 allowsMultipleSelection: false

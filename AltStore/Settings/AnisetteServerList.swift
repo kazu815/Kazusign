@@ -68,9 +68,10 @@ final class AnisetteViewModel: ObservableObject {
         Task { @MainActor in
             self.isOfflineMode = await AnisetteServersManager.shared.isOfflineMode
             self.importedFileName = await AnisetteServersManager.shared.importedFileName
-            if self.isOfflineMode || self.source == AnisetteViewModel.defaultSource {
-                self.items = await AnisetteServersManager.shared.loadLocalServers()
-            }
+            // KazuSign: always show the locally saved servers first;
+            // with a custom source URL the list stayed empty (and
+            // unselectable) until a manual fetch succeeded.
+            self.items = await AnisetteServersManager.shared.loadLocalServers()
         }
     }
 
@@ -124,7 +125,9 @@ final class AnisetteViewModel: ObservableObject {
 
             self.isNoInternet = !isOnline
             self.errorMessage = msg
-            self.items = []
+            // Keep showing the locally saved servers on failure
+            // instead of an empty, unselectable list.
+            self.items = await AnisetteServersManager.shared.loadLocalServers()
             debugLog("[AnisetteViewModel] Server list sync Failed for URL '\(self.source)' | Internet Online: \(isOnline) | Error: \(error)")
             return .failure(error)
         }
@@ -239,8 +242,9 @@ struct AnisetteServersView: View {
     @StateObject private var viewModel = AnisetteViewModel()
     @State private var selectedServerURL: String = ""
     @State private var showingFileImporter = false
-    @State private var showingShareSheet = false
-    @State private var exportFileURL: URL? = nil
+    @State private var exportItem: KazuShareItem? = nil
+    @State private var showingResetCatalogAlert = false
+    @State private var showingResetSourceAlert = false
     @State private var isEditingURL = false
     @State private var editingURLText: String = ""
     @State private var showingClearAlert = false
@@ -418,8 +422,7 @@ struct AnisetteServersView: View {
                          SwiftUI.Button {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: false) {
-                                    exportFileURL = url
-                                    showingShareSheet = true
+                                    exportItem = KazuShareItem(url: url)
                                 }
                             }
                         } label: {
@@ -429,8 +432,7 @@ struct AnisetteServersView: View {
                         SwiftUI.Button {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: true) {
-                                    exportFileURL = url
-                                    showingShareSheet = true
+                                    exportItem = KazuShareItem(url: url)
                                 }
                             }
                         } label: {
@@ -438,9 +440,7 @@ struct AnisetteServersView: View {
                         }
 
                         SwiftUI.Button(role: .destructive) {
-                            Task {
-                                await viewModel.resetToOriginalState()
-                            }
+                            showingResetCatalogAlert = true
                         } label: {
                             Label("Reset Catalog", systemImage: "arrow.circlepath")
                         }
@@ -469,8 +469,7 @@ struct AnisetteServersView: View {
                         SwiftUI.Button {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: false) {
-                                    exportFileURL = url
-                                    showingShareSheet = true
+                                    exportItem = KazuShareItem(url: url)
                                 }
                             }
                         } label: {
@@ -481,8 +480,7 @@ struct AnisetteServersView: View {
                             SwiftUI.Button {
                                 Task {
                                     if let url = await viewModel.exportCatalog(unmodified: true) {
-                                        exportFileURL = url
-                                        showingShareSheet = true
+                                        exportItem = KazuShareItem(url: url)
                                     }
                                 }
                             } label: {
@@ -490,20 +488,14 @@ struct AnisetteServersView: View {
                             }
                         } else if viewModel.source != AnisetteViewModel.defaultSource {
                             SwiftUI.Button(role: .destructive) {
-                                viewModel.source = AnisetteViewModel.defaultSource
-                                UserDefaults.standard.menuAnisetteList = AnisetteViewModel.defaultSource
-                                Task {
-                                    await viewModel.fetchServers(forceRemote: true)
-                                }
+                                showingResetSourceAlert = true
                             } label: {
                                 Label("Reset Source to Default", systemImage: "arrow.circlepath")
                             }
                         }
 
                         SwiftUI.Button(role: .destructive) {
-                            Task {
-                                await viewModel.resetToOriginalState()
-                            }
+                            showingResetCatalogAlert = true
                         } label: {
                             Label("Reset Catalog", systemImage: "arrow.circlepath")
                         }
@@ -621,8 +613,7 @@ struct AnisetteServersView: View {
                     SwiftUI.Button {
                         Task {
                             if let url = await viewModel.exportCatalog(unmodified: false) {
-                                exportFileURL = url
-                                showingShareSheet = true
+                                exportItem = KazuShareItem(url: url)
                             }
                         }
                     } label: {
@@ -633,8 +624,7 @@ struct AnisetteServersView: View {
                         SwiftUI.Button {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: true) {
-                                    exportFileURL = url
-                                    showingShareSheet = true
+                                    exportItem = KazuShareItem(url: url)
                                 }
                             }
                         } label: {
@@ -643,9 +633,7 @@ struct AnisetteServersView: View {
                     }
 
                     SwiftUI.Button(role: .destructive) {
-                        Task {
-                            await viewModel.resetToOriginalState()
-                        }
+                        showingResetCatalogAlert = true
                     } label: {
                         Label("Reset Catalog", systemImage: "arrow.circlepath")
                     }
@@ -685,14 +673,12 @@ struct AnisetteServersView: View {
                 }
             }
             SwiftUI.Button("Reset Catalog", role: .destructive) {
-                Task {
-                    await viewModel.resetToOriginalState()
-                }
+                showingResetCatalogAlert = true
             }
         }
         #endif
         #if !os(tvOS)
-        .fileImporter(
+        .kazuFileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
@@ -708,40 +694,60 @@ struct AnisetteServersView: View {
                         pendingImportName = url.lastPathComponent
                         showingImportAlert = true
                     } catch {
-                        viewModel.errorMessage = "Failed to read file: \(error.localizedDescription)"
+                        viewModel.errorMessage = "ファイルを読み込めませんでした: \(error.localizedDescription)"
                     }
                 }
             case .failure(let error):
-                viewModel.errorMessage = "Import failed: \(error.localizedDescription)"
+                viewModel.errorMessage = "読み込みに失敗しました: \(error.localizedDescription)"
             }
         }
         #endif
-        .alert("Clear Imported File?", isPresented: $showingClearAlert) {
-            SwiftUI.Button("Clear", role: .destructive) {
+        .alert("カタログをリセットしますか？", isPresented: $showingResetCatalogAlert) {
+            SwiftUI.Button("リセット", role: .destructive) {
+                Task {
+                    await viewModel.resetToOriginalState()
+                }
+            }
+            SwiftUI.Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("サーバーカタログの変更（並び順・非表示・読み込んだファイル）がすべて初期状態に戻ります。")
+        }
+        .alert("取得先をデフォルトに戻しますか？", isPresented: $showingResetSourceAlert) {
+            SwiftUI.Button("戻す", role: .destructive) {
+                viewModel.source = AnisetteViewModel.defaultSource
+                UserDefaults.standard.menuAnisetteList = AnisetteViewModel.defaultSource
+                Task {
+                    await viewModel.fetchServers(forceRemote: true)
+                }
+            }
+            SwiftUI.Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("サーバーリストの取得先URLがデフォルトに戻ります。")
+        }
+        .alert("読み込んだファイルを削除しますか？", isPresented: $showingClearAlert) {
+            SwiftUI.Button("削除", role: .destructive) {
                 Task {
                     await viewModel.clearImportedFile()
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to remove the imported catalog '\(viewModel.importedFileName ?? "custom.json")' and return to the default server URL?")
+            Text("読み込んだカタログ「\(viewModel.importedFileName ?? "custom.json")」を削除して、デフォルトのサーバーURLに戻ります。")
         }
-        .alert("Import Server Catalog?", isPresented: $showingImportAlert) {
-            SwiftUI.Button("Import") {
+        .alert("サーバーカタログを読み込みますか？", isPresented: $showingImportAlert) {
+            SwiftUI.Button("読み込む") {
                 if let data = pendingImportData, let name = pendingImportName {
                     Task {
                         await viewModel.importData(data, filename: name)
                     }
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("This will replace your current server catalog with the servers from '\(pendingImportName ?? "selected file")'. Do you want to proceed?")
+            Text("現在のサーバーカタログが「\(pendingImportName ?? "選択したファイル")」の内容で置き換えられます。")
         }
-        .sheet(isPresented: $showingShareSheet) {
-            if let fileURL = exportFileURL {
-                ActivityViewController(activityItems: [fileURL])
-            }
+        .sheet(item: $exportItem) { item in
+            ActivityViewController(activityItems: [item.url])
         }
         .task {
             let active = selected ?? UserDefaults.standard.menuAnisetteURL

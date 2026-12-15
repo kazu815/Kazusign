@@ -181,9 +181,7 @@ struct BonjourDiscoveryView: View {
             ForEach(viewModel.processedDomains) { section in
                 Section(header: Text(section.title)) {
                     ForEach(section.items, id: \.self) { domain in
-                        NavigationLink {
-                            ServiceTypesView(domain: domain, viewModel: viewModel)
-                        } label: {
+                        KazuPushLink(destination: ServiceTypesView(domain: domain, viewModel: viewModel), showsChevron: true) {
                             HStack {
                                 Image(systemName: "globe")
                                     .foregroundColor(.accentColor)
@@ -392,14 +390,12 @@ struct ServiceTypesView: View {
                     footer: (section.id == viewModel.processedServiceTypes.last?.id) ? searchingFooter : nil
                 ) {
                     ForEach(section.items) { typeInfo in
-                        NavigationLink {
-                            ServiceInstancesView(
+                        KazuPushLink(destination: ServiceInstancesView(
                                 serviceType: typeInfo.rawType,
                                 domain: domain,
                                 friendlyName: typeInfo.friendlyName,
                                 viewModel: viewModel
-                            )
-                        } label: {
+                            ), showsChevron: true) {
                             HStack(spacing: 12) {
                                 Image(systemName: typeInfo.friendlyName != nil ? "checkmark.seal.fill" : "questionmark.circle")
                                     .foregroundColor(typeInfo.friendlyName != nil ? .green : .orange)
@@ -638,9 +634,7 @@ struct ServiceInstancesView: View {
                     footer: (section.id == viewModel.processedInstances.last?.id) ? searchingFooter : nil
                 ) {
                     ForEach(section.items) { instance in
-                        NavigationLink {
-                            ServiceDetailView(service: instance, viewModel: viewModel, autoRefreshEnabled: isAutoRefreshEnabled)
-                        } label: {
+                        KazuPushLink(destination: ServiceDetailView(service: instance, viewModel: viewModel, autoRefreshEnabled: isAutoRefreshEnabled), showsChevron: true) {
                             HStack(spacing: 12) {
                                 Image(systemName: "desktopcomputer")
                                     .foregroundColor(.accentColor)

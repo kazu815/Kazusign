@@ -29,6 +29,8 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         while true {
             do {
                 return try await self.performCertificateResolution(for: team)
+            } catch is CancellationError {
+                throw OperationError.cancelled
             } catch {
                 if let handler = self.handler {
                     let decision = await handler.resolveProvisioningError(error)
@@ -47,14 +49,19 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         }
     }
     
+    private func isExpired(_ certificate: ALTCertificate) -> Bool {
+        let expiry = certificate.x509.expiryDate
+        return expiry != Date.distantPast && expiry <= Date()
+    }
+
     private func performCertificateResolution(for team: ALTTeam) async throws -> ALTCertificate? {
         let activeCert = CertificateManager.shared.activeCertificate?.certificate
         let isCustomCert = activeCert?.data.map { data in
             let details = parseCertificate(derData: data)
             return !details.subject.contains(team.identifier) && !details.issuer.contains(team.identifier)
         } ?? false
-        
-        if isCustomCert {
+
+        if isCustomCert, let activeCert, !self.isExpired(activeCert) {
             debugLog("[CertificateProvisioningFlow] Custom active certificate detected (Subject OU mismatch with Team ID '\(team.identifier)'). Bypassing portal fetch.")
             return activeCert
         } else if self.skipCertificateProvisioning {
@@ -82,7 +89,9 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         let mainBundleCertSerial = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.certificateID) as? String
         
         if let activeCert = CertificateManager.shared.activeCertificate,
-           let certificate = portalCertificates.first(where: { $0.serialNumber == activeCert.serialNumber }) 
+           !self.isExpired(activeCert.certificate),
+           let certificate = portalCertificates.first(where: { $0.serialNumber == activeCert.serialNumber }),
+           certificate.expiryDate == Date.distantPast || certificate.expiryDate > Date()
         {
             var keyStoreCert = activeCert.certificate
             keyStoreCert.machineIdentifier = certificate.machineIdentifier
@@ -97,7 +106,9 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         
         if let mainBundleCertSerial = mainBundleCertSerial,
            let certificate = portalCertificates.first(where: { $0.serialNumber.lowercased() == mainBundleCertSerial.lowercased() }),
-           var cert = CertificateManager.shared.getSignableCertificate(for: mainBundleCertSerial, fallbackPassword: certificate.machineIdentifier) 
+           certificate.expiryDate == Date.distantPast || certificate.expiryDate > Date(),
+           var cert = CertificateManager.shared.getSignableCertificate(for: mainBundleCertSerial, fallbackPassword: certificate.machineIdentifier),
+           !self.isExpired(cert)
         {
             cert.machineIdentifier = certificate.machineIdentifier
             debugLog("[CertificateProvisioningFlow] Using running bundle certificate (\(cert.serialNumber)) with valid private key from signable cache.")
@@ -141,7 +152,11 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
     private func replaceCertificate(portalCertificates: [ALTX509Certificate], for team: ALTTeam) async throws -> ALTCertificate {
         let iosCertificates = portalCertificates.filter { cert in
             let nameLower = cert.name.lowercased()
-            return nameLower.contains("ios development") || nameLower.contains("iphone developer")
+            let isIOSDevelopment = nameLower.contains("ios development") || nameLower.contains("iphone developer")
+            // Expired certificates don't count towards the limit and
+            // don't need a revoke prompt.
+            let isExpired = cert.expiryDate != Date.distantPast && cert.expiryDate <= Date()
+            return isIOSDevelopment && !isExpired
         }
 
         debugLog("[CertificateProvisioningFlow] replaceCertificate: Starting. Total certs on portal: \(portalCertificates.count), iOS Development certs: \(iosCertificates.count)")

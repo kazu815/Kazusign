@@ -37,6 +37,8 @@ struct DeveloperOptionsView: View {
     @State private var tcpProbeTimeoutText: String = ""
     
     @State private var isExportingDB: Bool = false
+    @State private var exportedDBItem: KazuShareItem? = nil
+    @State private var showWipeDatabaseConfirmation: Bool = false
     @State private var showDeleteConfirmation: Bool = false
     @State private var showClearRefreshAttemptsConfirmation: Bool = false
     @State private var showClearKeychainConfirmation: Bool = false
@@ -140,7 +142,7 @@ struct DeveloperOptionsView: View {
                         
                         divider
                         
-                        NavigationLink(destination: OperationsLoggingControlView()) {
+                        KazuPushLink(destination: OperationsLoggingControlView()) {
                             HStack {
                                 Text("Operations Logging Control")
                                     .font(.system(size: 17, weight: .bold))
@@ -297,8 +299,14 @@ struct DeveloperOptionsView: View {
                         toggleRow(title: "Wipe Database on Next Start", isOn: Binding(
                             get: { recreateDatabaseOnNextStart },
                             set: { newValue in
-                                recreateDatabaseOnNextStart = newValue
-                                UserDefaults.standard.recreateDatabaseOnNextStart = newValue
+                                if newValue {
+                                    // Confirm first; arming this wipes
+                                    // the database on next launch.
+                                    showWipeDatabaseConfirmation = true
+                                } else {
+                                    recreateDatabaseOnNextStart = false
+                                    UserDefaults.standard.recreateDatabaseOnNextStart = false
+                                }
                             }
                         ))
                     }
@@ -642,22 +650,34 @@ struct DeveloperOptionsView: View {
         #if !os(tvOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
-        .alert("Delete Database", isPresented: $showDeleteConfirmation) {
-            SwiftUI.Button("Delete & Exit", role: .destructive) {
+        .alert("データベースを削除しますか？", isPresented: $showDeleteConfirmation) {
+            SwiftUI.Button("削除して終了", role: .destructive) {
                 _ = DatabaseManager.deleteDatabase()
                 exit(0)
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Deleting the database will remove all app entries and sources from KazuSign.")
+            Text("データベースを削除すると、KazuSignのアプリ一覧などがすべて消えます。")
         }
-        .alert("Clear Refresh Attempts", isPresented: $showClearRefreshAttemptsConfirmation) {
-            SwiftUI.Button("Clear", role: .destructive) {
+        .alert("次回起動時にデータベースを削除しますか？", isPresented: $showWipeDatabaseConfirmation) {
+            SwiftUI.Button("削除を予約", role: .destructive) {
+                recreateDatabaseOnNextStart = true
+                UserDefaults.standard.recreateDatabaseOnNextStart = true
+            }
+            SwiftUI.Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("次回KazuSignを起動したときにデータベースが削除され、アプリ一覧などが初期化されます。")
+        }
+        .sheet(item: $exportedDBItem) { item in
+            ActivityViewController(activityItems: [item.url])
+        }
+        .alert("更新履歴を消去しますか？", isPresented: $showClearRefreshAttemptsConfirmation) {
+            SwiftUI.Button("消去", role: .destructive) {
                 clearRefreshAttempts()
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to clear all existing refresh attempt entries?")
+            Text("保存されている更新履歴をすべて消去します。")
         }
         #if DEBUG
         .alert("Export Account", isPresented: $showExportPasswordPrompt) {
@@ -670,13 +690,13 @@ struct DeveloperOptionsView: View {
             Text("Please enter a password for the certificate.")
         }
         #endif
-        .alert("Clear Keychain Items", isPresented: $showClearKeychainConfirmation) {
-            SwiftUI.Button("Clear All", role: .destructive) {
+        .alert("キーチェーンを消去しますか？", isPresented: $showClearKeychainConfirmation) {
+            SwiftUI.Button("すべて消去", role: .destructive) {
                 Keychain.shared.clearAll()
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Do you want to clear all keychain items related to this KazuSign instance?")
+            Text("KazuSignに関連するキーチェーン項目をすべて消去します。サインイン情報も消えます。")
         }
         .alert("Dump Profiles", isPresented: $showDumpProfilesAlert) {
             SwiftUI.Button("OK", role: .cancel) {}
@@ -812,18 +832,24 @@ struct DeveloperOptionsView: View {
     private func exportDatabase() {
         guard !isExportingDB else { return }
         isExportingDB = true
-        
+
         Task {
             do {
                 let exportedURL = try await CoreDataHelper.exportCoreDataStore()
                 debugLog("[DeveloperOptionsView] ExportedURL: \(exportedURL)")
                 await MainActor.run {
                     isExportingDB = false
+                    // Previously the exported file was never shown,
+                    // so the button looked completely unresponsive.
+                    exportedDBItem = KazuShareItem(url: exportedURL)
                 }
             } catch {
                 debugLog("[DeveloperOptionsView] Export error: \(error)")
                 await MainActor.run {
                     isExportingDB = false
+                    if let top = UIApplication.shared.topViewController() {
+                        ToastView(text: "データベースを書き出せませんでした", detailText: error.localizedDescription).show(in: top)
+                    }
                 }
             }
         }
@@ -841,7 +867,7 @@ struct DeveloperOptionsView: View {
                 }
             } catch {
                 await MainActor.run {
-                    let toastView = ToastView(text: NSLocalizedString("Failed to start EMProxy!", comment: ""), detailText: error.localizedDescription)
+                    let toastView = ToastView(text: "EMProxyを開始できませんでした", detailText: error.localizedDescription)
                     toastView.show(in: top)
                 }
             }
@@ -859,7 +885,7 @@ struct DeveloperOptionsView: View {
                 }
             } catch {
                 await MainActor.run {
-                    let toastView = ToastView(text: NSLocalizedString("Failed to stop EMProxy!", comment: ""), detailText: error.localizedDescription)
+                    let toastView = ToastView(text: "EMProxyを停止できませんでした", detailText: error.localizedDescription)
                     toastView.show(in: top)
                 }
             }

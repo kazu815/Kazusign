@@ -329,8 +329,14 @@ struct ConnectionConfigView: View {
         config.useLocalVPN = draftUseLocalVPN
         config.overrideTunnelPeerIp = draftOverrideTunnelPeerIp
         config.remoteServerIp = draftRemoteServerIp
-        config.wireguardServerHost = draftWireGuardServerHost.trimmingCharacters(in: .whitespaces)
-        config.wireguardServerPort = UInt16(draftWireGuardServerPort)!
+        // KazuSign: only commit WireGuard bind values when that section was
+        // shown/validated; the force-unwrap could crash and hidden invalid
+        // values were saved silently, breaking the next EMProxy start.
+        if UserDefaults.standard.enableEMPforWireguard || UserDefaults.standard.alwaysShowWireGuardConfig,
+           let wireGuardPort = UInt16(draftWireGuardServerPort), wireGuardPort > 0 {
+            config.wireguardServerHost = draftWireGuardServerHost.trimmingCharacters(in: .whitespaces)
+            config.wireguardServerPort = wireGuardPort
+        }
         if minimuxer.gateway.pairingFileType == .rppairing {
             let portStr = draftRemotePairingPortOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             if let port = Int(portStr), port > 0 && port <= 65535 {
@@ -342,6 +348,18 @@ struct ConnectionConfigView: View {
             try? await fetchUDID(forceLive: true)
         }
         await bindConnectionConfig()
+        // KazuSign: EMProxy keeps its old bind until restarted, so "Changes
+        // saved" alone left refresh using stale settings. Restart it now.
+        if UserDefaults.standard.enableEMPforWireguard {
+            try? await stopEMProxy()
+            do {
+                try await startEMProxy()
+            } catch {
+                validationError = "EMProxyを再起動できませんでした。WireGuardアプリで「KazuSign」トンネルがオンか確認し、KazuSignを再起動してから試してください。（\(error.localizedDescription)）"
+                showValidationErrorAlert = true
+                return
+            }
+        }
         showConfirmDialog = true
     }
     

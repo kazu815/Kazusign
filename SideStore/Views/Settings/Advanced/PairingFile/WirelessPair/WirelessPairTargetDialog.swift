@@ -16,6 +16,11 @@ struct WirelessPairTargetDialog: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let error = viewModel.errorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundColor(.red)
+                    }
                     if viewModel.dialogMode == .client {
                         clientModeContent
                     } else {
@@ -57,6 +62,7 @@ struct WirelessPairTargetDialog: View {
                     }
                     .font(.headline.weight(.semibold))
                     .foregroundColor(.accentColor)
+                    .disabled(viewModel.isConfirmSelectionInvalid)
                 }
             }
         }
@@ -73,7 +79,7 @@ struct WirelessPairTargetDialog: View {
     @ViewBuilder
     private var serverModeContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("LOCAL NETWORK INTERFACES")
+            Text("LOCAL NETWORK INTERFACES（待ち受けは全インターフェース）")
                 .font(.caption)
                 .fontWeight(.bold)
                 .foregroundColor(.secondary)

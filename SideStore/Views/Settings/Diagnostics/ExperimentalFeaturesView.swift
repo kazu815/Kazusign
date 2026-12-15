@@ -28,7 +28,7 @@ struct ExperimentalFeaturesView: View {
                     
                     VStack(spacing: 0) {
                         if #available(iOS 26.0, *) {
-                            NavigationLink(destination: WirelessPairView()) {
+                            KazuPushLink(destination: WirelessPairView()) {
                                 HStack {
                                     Text("Wireless Pairing")
                                         .font(.system(size: 17, weight: .bold))
@@ -45,7 +45,7 @@ struct ExperimentalFeaturesView: View {
                             divider
                         }
                         
-                        NavigationLink(destination: CacheManagementView()) {
+                        KazuPushLink(destination: CacheManagementView()) {
                             HStack {
                                 Text("Cache Management")
                                     .font(.system(size: 17, weight: .bold))

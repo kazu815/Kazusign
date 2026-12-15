@@ -74,7 +74,13 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
               let installedApp = dbContext.object(with: mainApp.objectID) as? InstalledApp else {
             throw OperationError.invalidParameters("Could not find installed database record for '\(appBundle.name)'")
         }
-        installedApp.update(provisioningProfile: profiles.values.first!)
+        // Main profile specifically (dictionary order is arbitrary, and
+        // force-unwrapping crashed if profiles was empty). Expiration
+        // must come from the main app's profile, not an extension's.
+        guard let mainProfile = profiles[self.context.targetBundleIdentifier] ?? profiles.values.first else {
+            throw OperationError.missingProvisioningProfile(reason: "更新用プロファイルが取得できませんでした")
+        }
+        installedApp.update(provisioningProfile: mainProfile)
         
         if let certStatus = self.context.targetCertStatus {
             installedApp.certificateStatus = certStatus

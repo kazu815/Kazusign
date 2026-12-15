@@ -15,58 +15,89 @@ final class PairingViewController: NSObject {
 
     private var completion: ((URL?) -> Void)?
 
+    // KazuSign: every exit path must go through finish() exactly once.
+    // Help/Cancel used to call the raw completion and leave self.completion
+    // set, so a later picker callback resumed the continuation twice (crash).
+    @MainActor
+    private func finish(_ url: URL?) {
+        let completion = self.completion
+        self.completion = nil
+        completion?(url)
+    }
+
     @MainActor
     func presentPairingFileAlert(on vc: UIViewController, isRetry: Bool, completion: ((URL?) -> Void)? = nil) {
-        self.completion = { url in
-            completion?(url)
-            self.completion = nil
-        }
-        let title = isRetry ? NSLocalizedString("Invalid Pairing File", comment: "") : NSLocalizedString("Pairing File", comment: "")
+        self.completion = completion
+        let title = isRetry ? "ペアリングファイルが無効です" : "ペアリングファイル"
         let message = isRetry
-            ? NSLocalizedString("The selected pairing file is invalid or not usable. Please select a valid pairing file.", comment: "")
-            : NSLocalizedString("Select the pairing file or select \"Help\" for help.", comment: "")
-        
+            ? "選んだペアリングファイルを使えませんでした。PCで作り直した有効なファイルを選んでください。"
+            : "ペアリングファイルを選んでください。分からない場合は「ヘルプ」を見てください。"
+
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
         alert.setMarkdownMessage(message)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Help", comment: ""), style: .default) { _ in
-            UIApplication.shared.open(AppConstants.URLs.pairingDocumentation)
-            if completion == nil {
-                sleep(2); exit(0)
-            } else {
-                completion?(nil)
-            }
+        alert.addAction(UIAlertAction(title: "ヘルプ", style: .default) { _ in
+            // KazuSign: upstream opened SideStore docs (LocalDevVPN route)
+            // and then exit(0)ed. Show KazuSign guidance and come back.
+            let help = UIAlertController(
+                title: "ペアリングファイルの用意",
+                message: "1. PCのSideloadlyで自分のApple IDを使ってKazuSignをインストールする\n2. ペアリングファイルを用意して、この画面で選ぶ\n3. WireGuardアプリで「KazuSign」トンネルをオンにする\n\n更新・インストールにはペアリングファイルとWireGuardの両方が必要です。",
+                preferredStyle: .alert
+            )
+            help.addAction(UIAlertAction(title: "ファイルを選ぶ", style: .default) { _ in
+                // Present after the help alert has finished dismissing.
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    self.presentPairingFileAlert(on: vc, isRetry: isRetry, completion: self.completion)
+                }
+            })
+            help.addAction(UIAlertAction(title: "閉じる", style: .cancel) { _ in
+                if self.completion == nil {
+                    self.showPairingWarningAndProceed(on: vc)
+                } else {
+                    self.finish(nil)
+                }
+            })
+            (UIApplication.shared.topViewController() ?? vc).present(help, animated: true)
         })
         #if !os(tvOS)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Select File", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "ファイルを選ぶ", style: .default) { _ in
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: PairingFileManager.supportedContentTypes)
             picker.delegate = self
             picker.shouldShowFileExtensions = true
-            vc.present(picker, animated: true)
-            UserDefaults.standard.isPairingReset = false
+            // KazuSign: isPairingReset is cleared by a successful import
+            // only; clearing it here resurrected deleted files on cancel.
+            (UIApplication.shared.topViewController() ?? vc).present(picker, animated: true)
         })
         #endif
         
-        let cancelTitle = isRetry ? NSLocalizedString("Skip", comment: "") : NSLocalizedString("Cancel", comment: "")
+        let cancelTitle = isRetry ? "スキップ" : "キャンセル"
         alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { _ in
-            if completion == nil {
+            if self.completion == nil {
                 self.showPairingWarningAndProceed(on: vc)
             } else {
-                completion?(nil)
+                self.finish(nil)
             }
         })
-        vc.present(alert, animated: true)
+        // KazuSign: presenting on a VC that is already presenting drops the
+        // alert and the caller's continuation never resumes.
+        (UIApplication.shared.topViewController() ?? vc).present(alert, animated: true)
     }
 
     func showPairingWarningAndProceed(on vc: UIViewController) {
         let warningAlert = UIAlertController(
-            title: "⚠️ " + NSLocalizedString("Pairing Required", comment: ""),
+            title: "ペアリングが必要です",
             message: nil,
             preferredStyle: .alert
         )
-        let warningMessage = NSLocalizedString("Without a valid pairing file, operations that require a pairing file (such as **installing**, **refreshing**, or **resigning** apps) will *not* function.", comment: "")
+        let warningMessage = "有効なペアリングファイルがないと、アプリのインストール・更新・再署名はできません。設定のペアリングファイル管理から取り込んでください。"
         warningAlert.setMarkdownMessage(warningMessage)
-        warningAlert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
-        vc.present(warningAlert, animated: true)
+        warningAlert.addAction(UIAlertAction(title: "OK", style: .default))
+        // KazuSign: called from another alert's action; presenting during
+        // its dismissal drops this warning.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            (UIApplication.shared.topViewController() ?? vc).present(warningAlert, animated: true)
+        }
     }
 
     @MainActor
@@ -97,7 +128,7 @@ final class PairingViewController: NSObject {
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
             onCancel()
         })
-        vc.present(alert, animated: true)
+        (UIApplication.shared.topViewController() ?? vc).present(alert, animated: true)
     }
 
     @MainActor
@@ -143,14 +174,20 @@ final class PairingViewController: NSObject {
         )
     }
     @MainActor
-    private func finalizeImport(from url: URL) {
+    private func finalizeImport(from url: URL, presentingVC: UIViewController? = nil) {
         do {
             debugLog("[PairingFile] User picked pairing file from: \(url.path)")
             try PairingFileManager.shared.importPairingFile(from: url)
-            self.completion?(url)
+            finish(url)
         } catch {
             debugLog("[PairingFile] Error importing pairing file: \(error)")
-            self.completion?(nil)
+            // KazuSign: an invalid pick used to dismiss everything silently.
+            // Offer the retry alert instead of ending the prompt.
+            if let presentingVC {
+                presentPairingFileAlert(on: presentingVC, isRetry: true, completion: self.completion)
+            } else {
+                finish(nil)
+            }
         }
     }
 }
@@ -160,7 +197,7 @@ extension PairingViewController: UIDocumentPickerDelegate {
     @MainActor
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else {
-            self.completion?(nil)
+            finish(nil)
             controller.dismiss(animated: true, completion: nil)
             return
         }
@@ -168,7 +205,7 @@ extension PairingViewController: UIDocumentPickerDelegate {
         let presentingVC = controller.presentingViewController
 
         guard let (content, parsed) = try? PairingFileManager.shared.inspectPairingFile(from: url) else {
-            finalizeImport(from: url)
+            finalizeImport(from: url, presentingVC: presentingVC)
             controller.dismiss(animated: true, completion: nil)
             return
         }
@@ -182,9 +219,9 @@ extension PairingViewController: UIDocumentPickerDelegate {
 
             Task { @MainActor in
                 if await self.handlePotentialProtocolMismatch(on: presenting, pairingContent: content) {
-                    self.finalizeImport(from: url)
+                    self.finalizeImport(from: url, presentingVC: presenting)
                 } else if PairingFileManager.shared.preferredProtocol == parsed.mode || PairingFileManager.shared.preferredProtocol == nil {
-                    self.finalizeImport(from: url)
+                    self.finalizeImport(from: url, presentingVC: presenting)
                 } else {
                     self.presentPairingFileAlert(on: presenting, isRetry: true, completion: self.completion)
                 }
@@ -194,7 +231,7 @@ extension PairingViewController: UIDocumentPickerDelegate {
 
     @MainActor
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        self.completion?(nil)
+        finish(nil)
     }
 }
 #else
@@ -215,8 +252,8 @@ extension PairingViewController {
             guard let self = self else { return }
             guard let tempURL = tempURL,
                   let (pairingString, _) = try? PairingFileManager.shared.inspectPairingFile(from: tempURL) else {
-                if let completion = self.completion {
-                    completion(nil)
+                if self.completion != nil {
+                    self.finish(nil)
                 } else {
                     self.showPairingWarningAndProceed(on: vc)
                 }
@@ -224,10 +261,12 @@ extension PairingViewController {
             }
 
             do {
-                try PairingFileManager.shared.savePairingFile(contents: pairingString)
-                let activeURL = PairingFileManager.shared.pairingFileURL(for: PairingFileManager.shared.activeProtocol)
-                if let completion = self.completion {
-                    completion(activeURL)
+                let parsed = try PairingFileManager.shared.savePairingFile(contents: pairingString)
+                // KazuSign: activeProtocol is minimuxer's current type, not
+                // necessarily the file just saved.
+                let activeURL = PairingFileManager.shared.pairingFileURL(for: parsed.mode)
+                if self.completion != nil {
+                    self.finish(activeURL)
                 } else {
                     Task { @MainActor in
                         do {
@@ -246,8 +285,10 @@ extension PairingViewController {
                 }
             } catch {
                 debugLog("[PairingFile] Failed to save uploaded pairing file: \(error)")
-                if let completion = self.completion {
-                    completion(nil)
+                if self.completion != nil {
+                    self.finish(nil)
+                } else {
+                    self.showPairingWarningAndProceed(on: vc)
                 }
             }
         }

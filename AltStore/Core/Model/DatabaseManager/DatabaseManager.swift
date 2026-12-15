@@ -32,6 +32,7 @@ public class DatabaseManager: @unchecked Sendable
     }
     
     private var startTask: Task<Void, Error>?
+    private var startGeneration = 0
     
     private let coordinator = NSFileCoordinator()
     private let coordinatorQueue = OperationQueue()
@@ -46,40 +47,64 @@ public class DatabaseManager: @unchecked Sendable
         let observer = Unmanaged.passUnretained(self).toOpaque()
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), observer, ReceivedWillMigrateDatabaseNotification, CFNotificationName.willMigrateDatabase.rawValue, nil, .deliverImmediately)
     }
+
+    deinit
+    {
+        // recreateDatabase() replaces `shared`; without this the Darwin
+        // observer keeps a dangling unretained pointer to the old instance.
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), observer, CFNotificationName.willMigrateDatabase, nil)
+    }
     
     public class func deleteDatabase() -> Bool
     {
-        // delete existing database and start fresh if required
-        do {
-            let container = Self.shared.persistentContainer
-            
-            var databaseStore = container.persistentStoreCoordinator.persistentStores.first
-            let databaseStoreURL = databaseStore?.url ?? PersistentContainer.defaultDirectoryURL().appendingPathComponent(AppConstants.Database.fileName)
-            
-            // Reset the managed object context
-            Self.shared.persistentContainer.viewContext.reset()
+        // Delete every copy of the database so a reset cannot resurrect:
+        // the loaded store, the App Group copy, the private-container
+        // fallback copy, and the legacy-named files, each with its
+        // -wal/-shm/-journal sidecars. Leaving sidecars (or the alternate
+        // location) behind made "Reset Database" silently do nothing.
+        let container = Self.shared.persistentContainer
+        let coordinator = container.persistentStoreCoordinator
 
-            // Remove all existing persistent stores
-            for store in Self.shared.persistentContainer.persistentStoreCoordinator.persistentStores {
-                try? Self.shared.persistentContainer.persistentStoreCoordinator.remove(store)
-            }
-
-            // Now destroy the persistent store
-            if FileManager.default.fileExists(atPath: databaseStoreURL.path) {
-                try Self.shared.persistentContainer.persistentStoreCoordinator.destroyPersistentStore(
-                    at: databaseStoreURL,
-                    ofType: NSSQLiteStoreType,
-                    options: nil
-                )
-                try? FileManager.default.removeItem(at: databaseStoreURL)
-            }
-                
-            debugLog("\nDatabase Delete: SUCCEEDED\n")
-            return true
-        } catch {
-            debugLog("\nDatabase Delete request FAILED: \(error)\n")
-            return false
+        var candidateURLs = Set<URL>()
+        for store in coordinator.persistentStores {
+            if let url = store.url { candidateURLs.insert(url) }
         }
+        var directories = [PersistentContainer.defaultDirectoryURL()]
+        if let shared = FileManager.default.altstoreSharedDirectory {
+            directories.append(shared.appendingPathComponent("Database"))
+        }
+        directories.append(FileManager.default.applicationSupportDirectory.appendingPathComponent("Database"))
+        for directory in directories {
+            candidateURLs.insert(directory.appendingPathComponent(AppConstants.Database.fileName))
+            candidateURLs.insert(directory.appendingPathComponent(AppConstants.Database.legacyFileName))
+        }
+
+        container.viewContext.reset()
+        for store in coordinator.persistentStores {
+            try? coordinator.remove(store)
+        }
+
+        var allRemoved = true
+        for url in candidateURLs {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? coordinator.destroyPersistentStore(at: url, ofType: NSSQLiteStoreType, options: nil)
+            }
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let fileURL = URL(fileURLWithPath: url.path + suffix)
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    do {
+                        try FileManager.default.removeItem(at: fileURL)
+                    } catch {
+                        debugLog("Database Delete: failed to remove \(fileURL.lastPathComponent): \(error)")
+                        allRemoved = false
+                    }
+                }
+            }
+        }
+
+        debugLog(allRemoved ? "\nDatabase Delete: SUCCEEDED\n" : "\nDatabase Delete: INCOMPLETE\n")
+        return allRemoved
     }
     
     public class func recreateDatabase() {
@@ -94,18 +119,26 @@ public class DatabaseManager: @unchecked Sendable
     {
         if self.isStarted { return }
         
-        let task = self.lock.withLock {
-            if let startTask { return startTask }
+        // Generation-tagged so a late failure from an older shared start
+        // task cannot clear a newer retry's task (which would let two
+        // performStart() runs race and re-add the same store twice).
+        let (task, generation) = self.lock.withLock { () -> (Task<Void, Error>, Int) in
+            if let startTask { return (startTask, self.startGeneration) }
+            self.startGeneration += 1
             let task = Task<Void, Error>.detached(priority: .userInitiated) { try await self.performStart() }
             self.startTask = task
-            return task
+            return (task, self.startGeneration)
         }
-        
+
         do {
             try await task.value
             self.lock.withLock { self._isStarted = true }
         } catch {
-            self.lock.withLock { self.startTask = nil }
+            self.lock.withLock {
+                if self.startGeneration == generation {
+                    self.startTask = nil
+                }
+            }
             throw error
         }
     }
@@ -121,7 +154,16 @@ public class DatabaseManager: @unchecked Sendable
         }
 
         try await self.persistentContainer.loadPersistentStores()
-        try await self.prepareDatabase()
+
+        // prepareDatabase only reconciles the self-app record. Its failure
+        // (missing profile/extension quirks from external signing tools,
+        // a transient save error) must not block launch: entering the app
+        // is how the user fixes pairing/sign-in. It retries next launch.
+        do {
+            try await self.prepareDatabase()
+        } catch {
+            debugLog("[DatabaseManager] prepareDatabase failed (non-fatal, will retry next launch): \(error)")
+        }
     }
 
     public func purgeLoggedErrors(before date: Date? = nil) async throws
@@ -205,7 +247,10 @@ public class DatabaseManager: @unchecked Sendable
         
         let context = self.persistentContainer.newBackgroundContext()
         try await context.perform {
-            guard let localAppBundle = ALTApplication(fileURL: Bundle.Info.activeBundleURL) else { return }
+            guard let localAppBundle = ALTApplication(fileURL: Bundle.Info.activeBundleURL) else {
+                debugLog("[DatabaseManager] prepareDatabase: could not read own app bundle at \(Bundle.Info.activeBundleURL.path); skipping self-app reconciliation this launch.")
+                return
+            }
             
             // KazuSign: a missing embedded provisioning profile (external
             // signing tools strip it) must not block launch.
@@ -307,14 +352,21 @@ public class DatabaseManager: @unchecked Sendable
                 let originalBundleID = resignedBundleID.replacingOccurrences(of: localAppBundle.bundleIdentifier, with: StoreApp.altstoreAppID)
                 
                 let installedExtension: InstalledExtension
-                
-                if let appExtension = installedApp.appExtensions.first(where: { $0.bundleIdentifier == originalBundleID })
+
+                if let existingExtension = installedApp.appExtensions.first(where: { $0.bundleIdentifier == originalBundleID })
                 {
-                    installedExtension = appExtension
+                    installedExtension = existingExtension
                 }
                 else
                 {
-                    installedExtension = try InstalledExtension(resignedAppExtensionBundle: appExtension, originalBundleIdentifier: originalBundleID, context: context)
+                    // One malformed/stripped extension must not abort saving
+                    // the self-app record itself.
+                    do {
+                        installedExtension = try InstalledExtension(resignedAppExtensionBundle: appExtension, originalBundleIdentifier: originalBundleID, context: context)
+                    } catch {
+                        debugLog("[DatabaseManager] prepareDatabase: skipping extension \(originalBundleID): \(error)")
+                        continue
+                    }
                 }
                 
                 installedExtension.update(resignedAppExtensionBundle: appExtension)

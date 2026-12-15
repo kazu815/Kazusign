@@ -617,6 +617,13 @@ private extension SettingsViewController
     {
         switch section
         {
+        // KazuSign: the Patreon/SNS section solicits support for the
+        // upstream SideStore accounts, so it is hidden in this fork.
+        // Credits and software licenses below remain as attribution.
+        case .patreon: return true
+        // KazuSign has no Sources/self-update channel, so the beta
+        // track toggles would do nothing but mislead.
+        case .betaTesting: return true
         // case .macDirtyCow:
         //     let isHidden = !(UserDefaults.standard.isCowExploitSupported && UserDefaults.standard.isDebugModeEnabled)
         //     return isHidden
@@ -655,16 +662,16 @@ private extension SettingsViewController
         let contentVC = SignOutAlertViewController()
         
         let alertController = UIAlertController(
-            title: NSLocalizedString("Sign Out", comment: ""),
-            message: NSLocalizedString("Are you sure you want to sign out? You will no longer be able to install or refresh apps once you sign out.", comment: ""),
+            title: "サインアウト",
+            message: "サインアウトしますか？サインアウトするとアプリのインストールや更新ができなくなります。",
             preferredStyle: .alert
         )
         
         alertController.setValue(contentVC, forKey: "contentViewController")
         
-        let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel, handler: nil)
+        let cancelAction = UIAlertAction(title: "キャンセル", style: .cancel, handler: nil)
         
-        let signOutAction = UIAlertAction(title: NSLocalizedString("Sign Out", comment: ""), style: .destructive) { [weak self] _ in
+        let signOutAction = UIAlertAction(title: "サインアウト", style: .destructive) { [weak self] _ in
             let keepCert = contentVC.isChecked
             let keepAnisette = contentVC.isKeepAnisetteChecked
             let keepAnisetteHeaders = contentVC.isKeepAnisetteHeadersChecked
@@ -727,18 +734,36 @@ private extension SettingsViewController
     }
 
     @IBAction func toggleRecreateDatabaseSwitch(_ sender: UISwitch) {
-        // Update the setting in UserDefaults
-        UserDefaults.standard.recreateDatabaseOnNextStart = sender.isOn
+        guard sender.isOn else {
+            UserDefaults.standard.recreateDatabaseOnNextStart = false
+            return
+        }
 
-        guard sender.isOn else { return }
-        
+        // Destructive: confirm before scheduling the wipe + exit.
+        let alertController = UIAlertController(
+            title: "データベースを削除しますか？",
+            message: "次回起動時にデータベースが削除され、アプリ一覧などが初期化されます。確認するとアプリが終了します。",
+            preferredStyle: .alert
+        )
+        alertController.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
+            sender.isOn = false
+        })
+        alertController.addAction(UIAlertAction(title: "削除して終了", style: .destructive) { [weak self] _ in
+            UserDefaults.standard.recreateDatabaseOnNextStart = true
+            self?.scheduleDatabaseWipeExit()
+        })
+        self.present(alertController, animated: true)
+    }
+
+    private func scheduleDatabaseWipeExit() {
+
         DispatchQueue.global().async {
             for time in (1...3).reversed() {
                 DispatchQueue.main.async {
                     guard UserDefaults.standard.recreateDatabaseOnNextStart else {
                         return
                     }
-                    let toast = ToastView(text: "Database Delete Scheduled on Next Launch", detailText: "App is closing in \(time) seconds...")
+                    let toast = ToastView(text: "次回起動時にデータベースを削除します", detailText: "\(time)秒後にアプリを終了します…")
                     toast.tintColor = .altPrimary
                     toast.preferredDuration = 1
                     toast.show(in: self)
@@ -756,6 +781,13 @@ private extension SettingsViewController
     }
 
     
+    // Storyboard wires this selector but the row is currently not
+    // displayed; implement it so it can never crash with an
+    // unrecognized selector if the row becomes visible.
+    @IBAction func toggleEnableAppExtensionsCustomization(_ sender: UISwitch) {
+        UserDefaults.standard.customizeAppExtensions = sender.isOn ? .promptUser : .keepAll
+    }
+
     @IBAction func toggleEnableBetaUpdates(_ sender: UISwitch) {
         betaTrackLabel.isEnabled = sender.isOn
         betaTrackPopupButton.isEnabled = sender.isOn
@@ -793,15 +825,15 @@ private extension SettingsViewController
     func clearCache()
     {
         let makeCacheTitle: (String) -> String = { sizeString in
-            String(format: NSLocalizedString("Are you sure you want to clear KazuSign's cache?\n\nCache Size: %@", comment: ""), sizeString)
+            String(format: "KazuSignのキャッシュを削除しますか？\n\nキャッシュサイズ: %@", sizeString)
         }
-        let alertController = UIAlertController(title: makeCacheTitle(NSLocalizedString("Calculating…", comment: "")),
-                                                message: NSLocalizedString("This will remove all temporary files as well as backups for uninstalled apps.", comment: ""),
+        let alertController = UIAlertController(title: makeCacheTitle("計算中…"),
+                                                message: "一時ファイルと、削除済みアプリのバックアップがすべて消えます。",
                                                 preferredStyle: .actionSheet)
         alertController.addAction(UIAlertAction(title: UIAlertAction.cancel.title, style: UIAlertAction.cancel.style) { [weak self] _ in
             self?.tableView.indexPathForSelectedRow.map { self?.tableView.deselectRow(at: $0, animated: true) }
         })
-        alertController.addAction(UIAlertAction(title: NSLocalizedString("Clear Cache", comment: ""), style: .destructive) { [weak self] _ in
+        alertController.addAction(UIAlertAction(title: "キャッシュを削除", style: .destructive) { [weak self] _ in
             AppManager.shared.clearAppCache { result in
                 DispatchQueue.main.async {
                     self?.tableView.indexPathForSelectedRow.map { self?.tableView.deselectRow(at: $0, animated: true) }
@@ -810,7 +842,7 @@ private extension SettingsViewController
                     {
                     case .success: break
                     case .failure(let error):
-                        let alertController = UIAlertController(title: NSLocalizedString("Unable to Clear Cache", comment: ""), message: error.localizedDescription, preferredStyle: .alert)
+                        let alertController = UIAlertController(title: "キャッシュを削除できませんでした", message: error.localizedDescription, preferredStyle: .alert)
                         alertController.addAction(.ok)
                         self?.present(alertController, animated: true)
                     }
@@ -913,7 +945,7 @@ private extension SettingsViewController
     
     @IBAction func followAltStoreGitHub()
     {
-        UIApplication.shared.open(AppConstants.URLs.sideStoreGitHub, options: [:])
+        UIApplication.shared.open(AppConstants.URLs.kazuSignGitHub, options: [:])
     }
 }
 
@@ -921,12 +953,8 @@ private extension SettingsViewController
 {
     @objc func openPatreonSettings(_ notification: Notification)
     {
-        guard self.presentedViewController == nil else { return }
-                
-        UIView.performWithoutAnimation {
-            self.navigationController?.popViewController(animated: false)
-            self.performSegue(withIdentifier: "showPatreon", sender: nil)
-        }
+        // KazuSign: upstream Patreon page is not reachable in this fork.
+        debugLog("[KazuSign] Ignoring open-Patreon deep link")
     }
 
     @objc func openErrorLog(_: Notification) {
@@ -1205,8 +1233,8 @@ extension SettingsViewController
             let row = CreditsRow.allCases[indexPath.row]
             switch row
             {
-            case .developer: self.openTwitter(username: "sidestoreio")
-            case .operations: self.openTwitter(username: "sidestoreio")
+            case .developer, .operations:
+                UIApplication.shared.open(AppConstants.URLs.kazuSignGitHub, options: [:])
             case .designer: self.openTwitter(username: "lit_ritt")
             case .softwareLicenses: break
             }
@@ -1221,53 +1249,24 @@ extension SettingsViewController
             switch row
             {
             case .sendFeedback:
-                let alertController = UIAlertController(title: "Send Feedback", message: "Choose a method to send feedback:", preferredStyle: .actionSheet)
-                
-                // Option 1: GitHub
-                alertController.addAction(UIAlertAction(title: "GitHub", style: .default) { _ in
-                    self.openWebURL(AppConstants.URLs.sideStoreIssues, preferredTintColor: .altPrimary)
-                })
-                
-                // Option 2: Discord
-                alertController.addAction(UIAlertAction(title: "Discord", style: .default) { _ in
-                    self.openWebURL(AppConstants.URLs.sideStoreDiscord, preferredTintColor: .altPrimary)
-                })
-                
-                #if !os(tvOS)
-                // Option 3: Mail
-                alertController.addAction(UIAlertAction(title: "Send Email", style: .default) { _ in
-                    if MFMailComposeViewController.canSendMail() {
-                        let mailViewController = MFMailComposeViewController()
-                        mailViewController.mailComposeDelegate = self
-                        mailViewController.setToRecipients(["support@sidestore.io"])
+                // KazuSign: feedback goes to this fork's GitHub issues,
+                // not to upstream SideStore Discord/mail.
+                let alertController = UIAlertController(title: "フィードバック", message: "KazuSignのGitHub Issuesを開きますか？", preferredStyle: .actionSheet)
 
-                        // TODO: MARKETING_VERSION is going to be set anyways so this needs to be fixed for beta
-                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                            mailViewController.setSubject("KazuSign Beta \(version) Feedback")
-                        } else {
-                            mailViewController.setSubject("KazuSign Beta Feedback")
-                        }
-
-                       self.present(mailViewController, animated: true, completion: nil)
-                    } else {
-                      let toastView = ToastView(text: NSLocalizedString("Cannot Send Mail", comment: ""), detailText: nil)
-                      toastView.show(in: self)
-                    }
+                alertController.addAction(UIAlertAction(title: "GitHub Issuesを開く", style: .default) { _ in
+                    self.openWebURL(AppConstants.URLs.kazuSignIssues, preferredTintColor: .altPrimary)
                 })
-                #endif
-                
-                // Cancel action
-                alertController.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: nil))
-                
+                alertController.addAction(UIAlertAction(title: "キャンセル", style: .cancel, handler: nil))
+
                 // For iPad: Set the source view if presenting on iPad to avoid crashes
                 if let popoverController = alertController.popoverPresentationController {
                     popoverController.sourceView = self.view
-                    popoverController.sourceRect = self.view.bounds
+                    popoverController.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 0, height: 0)
+                    popoverController.permittedArrowDirections = []
                 }
-                
-                // Present the action sheet
+
                 self.present(alertController, animated: true, completion: nil)
-                
+
             case .refreshSideJITServer:
                 let jitConfigView = SideJITServerConfigView()
                 let vc = UIHostingController(rootView: jitConfigView)
@@ -1281,7 +1280,7 @@ extension SettingsViewController
                 self.tableView.deselectRow(at: indexPath, animated: true)
                 
             case .pairingFileManagement:
-                let pairingView = PairingFileManagementView()
+                let pairingView = NavigationView { PairingFileManagementView() } // internal NavigationLinks need a SwiftUI container
                 let vc = UIHostingController(rootView: pairingView)
                 #if !os(tvOS)
                 let appearance = UINavigationBarAppearance()

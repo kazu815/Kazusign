@@ -14,23 +14,34 @@ import CryptoKit
 import SwiftUI
 
 final class LaunchViewController: UIViewController {
-    private var didFinishLaunching = false
-    private var retries = 0
-    private var maxRetries = 3
+    // KazuSign: launch state is tracked explicitly so that finishing
+    // onboarding before the database is ready (or tapping a button twice)
+    // can never strand the user on a blank screen or embed the main
+    // interface twice.
+    private var didBeginLaunchSequence = false
+    private var isLaunchSequenceRunning = false
+    private var databaseReady = false
+    private var didTransitionToMainInterface = false
+    private var didEmbedSplash = false
     private var splashViewModel = SplashViewModel()
     private var destinationViewController: TabBarController?
-    private var startTime: Date!
+    private var startTime: Date?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         debugLog("[LaunchViewController] viewDidLoad()")
-        destinationViewController = storyboard!.instantiateViewController(withIdentifier: "tabBarController") as? TabBarController
+        // Never force-unwrap the storyboard: a missing identifier must show
+        // a recoverable error instead of crashing to a black screen.
+        destinationViewController = storyboard?.instantiateViewController(withIdentifier: "tabBarController") as? TabBarController
+        if destinationViewController == nil {
+            debugLog("[LaunchViewController] Failed to instantiate tabBarController from storyboard.")
+        }
 
         #if !os(tvOS)
             if !UserDefaults.standard.hasCompletedOnboarding {
                 let hostingController = UIHostingController(rootView: OnboardingView { [weak self] in
                     Task { @MainActor in
-                        self?.transitionToMainInterface()
+                        self?.handleOnboardingFinished()
                     }
                 })
                 embed(child: hostingController)
@@ -38,8 +49,47 @@ final class LaunchViewController: UIViewController {
             }
         #endif
 
+        embedSplash()
+    }
+
+    @MainActor
+    private func embedSplash() {
+        guard !didEmbedSplash else { return }
+        didEmbedSplash = true
         let splashHosting = UIHostingController(rootView: SplashView(viewModel: splashViewModel))
         embed(child: splashHosting)
+    }
+
+    /// Onboarding can finish before (or after a failed) database start.
+    /// Only enter the main interface once the database is ready; otherwise
+    /// show the splash and (re)run the launch sequence, whose error alert
+    /// offers Retry / Reset / Continue Anyway.
+    @MainActor
+    private func handleOnboardingFinished() {
+        if databaseReady {
+            transitionToMainInterface()
+            #if !targetEnvironment(simulator)
+            detectAndImportAccountFile()
+            #endif
+            return
+        }
+        embedSplash()
+        splashViewModel.updateStatus("準備しています…")
+        if !isLaunchSequenceRunning {
+            Task { await self.runLaunchSequence() }
+        }
+    }
+
+    /// The view controller that can actually present right now. Presenting
+    /// from `self` while onboarding (or a sheet it presented) is on screen
+    /// silently drops alerts, which used to lose launch errors entirely.
+    @MainActor
+    private var topmostViewController: UIViewController {
+        var top: UIViewController = self
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        return top
     }
 
     @MainActor
@@ -61,45 +111,65 @@ final class LaunchViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         debugLog("LaunchViewController.viewDidAppear() invoked")
         super.viewDidAppear(animated)
-        guard !didFinishLaunching else { return }
+        guard !didBeginLaunchSequence else { return }
+        didBeginLaunchSequence = true
         startTime = Date()
-        splashViewModel.updateStatus(NSLocalizedString("Starting…", comment: ""))
-        
-        // spin off the startup sequence concurrently
-        Task.detached { [weak self] in
+        splashViewModel.updateStatus("起動しています…")
+
+        Task { [weak self] in
             await self?.runLaunchSequence()
         }
-        Task.detached { [weak self] in
+        // Account-file import presents an alert, so it must wait until the
+        // launch sequence has settled; racing it against onboarding or a
+        // launch-error alert used to lose one of the two presentations.
+        Task { [weak self] in
             await self?.doPostLaunch()
         }
     }
 
-    private nonisolated func runLaunchSequence() async {
+    @MainActor
+    private func runLaunchSequence() async {
         // KazuSign: no retry cap; a capped Retry button is a dead end.
-        await MainActor.run{
-            retries += 1
-        }
+        // Concurrent runs (Retry + onboarding completion) are coalesced.
+        guard !isLaunchSequenceRunning else { return }
+        isLaunchSequenceRunning = true
+        defer { isLaunchSequenceRunning = false }
         do {
             try await DatabaseManager.shared.start()
             await self.finishLaunching()
         } catch {
-            await self.handleLaunchError(error, retryCallback: self.runLaunchSequence)
+            self.handleLaunchError(error, retryCallback: { [weak self] in
+                await self?.runLaunchSequence()
+            })
         }
     }
 
-    private nonisolated func doPostLaunch() async {
+    @MainActor
+    private func doPostLaunch() async {
         #if !targetEnvironment(simulator)
-        await detectAndImportAccountFile()
+        // Wait for the launch sequence so this prompt cannot collide with
+        // the launch-error alert or onboarding sheets.
+        while isLaunchSequenceRunning {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard databaseReady else { return }
+        #if !os(tvOS)
+        // Do not interrupt onboarding; handleOnboardingFinished re-checks.
+        guard UserDefaults.standard.hasCompletedOnboarding else { return }
+        #endif
+        detectAndImportAccountFile()
         #endif
     }
 
     @MainActor
     func displayError(_ msg: String) {
         debugLog("[KazuSign] \(msg)")
-        let alert = UIAlertController(title: "Error launching KazuSign", message: msg, preferredStyle: .alert)
-        self.present(alert, animated: true)
+        let alert = UIAlertController(title: "KazuSignの起動エラー", message: msg, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        topmostViewController.present(alert, animated: true)
     }
-    
+
+    @MainActor
     func detectAndImportAccountFile() {
         let accountFileURL = FileManager.default.documentsDirectory.appendingPathComponent(AppConstants.accountConfigurationFileName)
         guard FileManager.default.fileExists(atPath: accountFileURL.path) else { return }
@@ -111,8 +181,9 @@ final class LaunchViewController: UIViewController {
             return
         }
 
-        let alert = ImportAccountAlertController.make(data: data, checksum: checksum, presentingViewController: self)
-        self.present(alert, animated: true)
+        let presenter = topmostViewController
+        let alert = ImportAccountAlertController.make(data: data, checksum: checksum, presentingViewController: presenter)
+        presenter.present(alert, animated: true)
     }
 
     @MainActor
@@ -121,92 +192,133 @@ final class LaunchViewController: UIViewController {
 
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         extraActions.forEach { alert.addAction($0) }
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Retry", comment: ""), style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "再試行", style: .default) { _ in
             Task { await retryCallback?() }
         })
-        // KazuSign: never trap the user on this alert.
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Continue Anyway", comment: ""), style: .cancel) { [weak self] _ in
-            self?.didFinishLaunching = true
-            self?.transitionToMainInterface()
+        // KazuSign: never trap the user on this alert. If onboarding is
+        // still incomplete, stay on it (finishing it re-runs the launch
+        // sequence); otherwise enter the main interface anyway.
+        alert.addAction(UIAlertAction(title: "このまま続ける", style: .cancel) { [weak self] _ in
+            guard let self else { return }
+            #if !os(tvOS)
+            if !UserDefaults.standard.hasCompletedOnboarding {
+                return
+            }
+            #endif
+            self.transitionToMainInterface()
         })
-        present(alert, animated: true)
+        topmostViewController.present(alert, animated: true)
     }
 
     @MainActor
     private func parseLaunchErrorDetails(_ error: Error, retryCallback: (() async -> Void)?) -> (title: String, message: String, extraActions: [UIAlertAction]) {
+        // Every database failure offers the same escape hatch: resetting
+        // the database. Offering it only for downgrades left migration
+        // failures with no way out except entering a broken main screen.
+        let resetAction = UIAlertAction(title: "データベースをリセット", style: .destructive) { _ in
+            DatabaseManager.recreateDatabase()
+            Task { await retryCallback?() }
+        }
+        let resetNote = "「データベースをリセット」を選ぶと、アカウント情報とアプリ一覧が消えて最初からやり直せます（ペアリングファイルは残ります）。"
+
         if let dbError = error as? DatabaseError {
+            let reason: String
             switch dbError {
-            case .databaseDowngradeDetected(let reason):
-                let resetAction = UIAlertAction(title: NSLocalizedString("Reset Database", comment: ""), style: .destructive) { [weak self] _ in
-                    DatabaseManager.recreateDatabase()
-                    Task {
-                        await MainActor.run { self?.retries = 0 }
-                        await retryCallback?()
-                    }
-                }
-                return (
-                    title: dbError.errorDescription ?? NSLocalizedString("Database Downgrade Detected", comment: ""),
-                    message: reason,
-                    extraActions: [resetAction]
-                )
-            case .missingAppGroup(let reason), .migrationFailed(let reason):
-                return (
-                    title: dbError.errorDescription ?? NSLocalizedString("Database Error", comment: ""),
-                    message: reason,
-                    extraActions: []
-                )
+            case .databaseDowngradeDetected(let r), .missingAppGroup(let r), .migrationFailed(let r):
+                reason = r
             }
+            return (
+                title: dbError.errorDescription ?? "データベースエラー",
+                message: reason + "\n\n" + resetNote,
+                extraActions: [resetAction]
+            )
         }
 
         let nsError = error as NSError
-        let title = nsError.userInfo[NSLocalizedFailureErrorKey] as? String ?? NSLocalizedString("Unable to Launch KazuSign", comment: "")
         let desc = ([nsError.debugDescription] + nsError.underlyingErrors.map { ($0 as NSError).debugDescription }).joined(separator: "\n\n")
-        return (title: title, message: desc, extraActions: [])
+        return (
+            title: "KazuSignを起動できませんでした",
+            message: "まず「再試行」を押してください。何度も失敗する場合は、空き容量を確認してから「データベースをリセット」を選んでください。\n\n" + resetNote + "\n\n" + desc,
+            extraActions: [resetAction]
+        )
     }
 
     @MainActor
     func finishLaunching() async {
-        guard !didFinishLaunching else { return }
+        guard !databaseReady else {
+            // Already finished once; just make sure the user can proceed.
+            #if !os(tvOS)
+            if UserDefaults.standard.hasCompletedOnboarding {
+                transitionToMainInterface()
+            }
+            #else
+            transitionToMainInterface()
+            #endif
+            return
+        }
+        databaseReady = true
+
+        // Reconciling is bookkeeping, not a launch gate: never let it hold
+        // the splash screen hostage. The lists refresh when it lands.
+        Task.detached {
+            await AppManager.shared.reconcileInstalledApps()
+        }
+        AppManager.shared.updateAllSources { [weak self] result in
+            guard case .failure(let error) = result else { return }
+            debugLog("Failed to update sources on launch. \(error.localizedDescription)")
+
+            let errorDesc = ErrorProcessing(.fullError).getDescription(error: error as NSError)
+            debugLog("Failed to update sources on launch. \(errorDesc)")
+
+            // Only toast once the main interface is actually on screen;
+            // during onboarding the tab bar is not in the window yet.
+            Task { @MainActor [weak self] in
+                guard let self, self.didTransitionToMainInterface,
+                      let destination = self.destinationViewController else { return }
+                let toastView = ToastView(text: "一部のソースを読み込めませんでした", detailText: nil)
+                toastView.addTarget(destination, action: #selector(TabBarController.presentSources), for: .touchUpInside)
+                toastView.show(in: destination.selectedViewController ?? destination)
+            }
+        }
+        updateKnownSources()
 
         #if !os(tvOS)
             if !UserDefaults.standard.hasCompletedOnboarding {
-                await AppManager.shared.reconcileInstalledApps()
-                AppManager.shared.updateAllSources { _ in }
-                updateKnownSources()
-                didFinishLaunching = true
                 return
             }
         #endif
 
-        didFinishLaunching = true
-        
-        splashViewModel.updateStatus(NSLocalizedString("Loading apps…", comment: ""))
-        await AppManager.shared.reconcileInstalledApps()
-        splashViewModel.updateStatus(NSLocalizedString("Updating sources…", comment: ""))
-        AppManager.shared.updateAllSources { result in
-            guard case .failure(let error) = result else { return }
-            debugLog("Failed to update sources on launch. \(error.localizedDescription)")
-            
-            let errorDesc = ErrorProcessing(.fullError).getDescription(error: error as NSError)
-            debugLog("Failed to update sources on launch. \(errorDesc)")
-            
-            let toastView = ToastView(text: NSLocalizedString("Some sources were unable to load", comment: ""), detailText: nil)
-            toastView.addTarget(self.destinationViewController, action: #selector(TabBarController.presentSources), for: .touchUpInside)
-            toastView.show(in: self.destinationViewController!.selectedViewController ?? self.destinationViewController!)
-        }
-        updateKnownSources()
-        splashViewModel.updateStatus(NSLocalizedString("Almost there…", comment: ""))
+        splashViewModel.updateStatus("もうすぐ開きます…")
 
-        let elapsed = abs(startTime.timeIntervalSinceNow)
-        let remaining = elapsed >= 1 ? 0 : 1 - elapsed
-        try? await Task.sleep(nanoseconds: UInt64(remaining * 500_000_000))
+        if let startTime {
+            let elapsed = abs(startTime.timeIntervalSinceNow)
+            let remaining = elapsed >= 1 ? 0 : 1 - elapsed
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 500_000_000))
+        }
 
         transitionToMainInterface()
     }
 
     @MainActor
     private func transitionToMainInterface() {
-        let destinationVC = destinationViewController!
+        guard !didTransitionToMainInterface else { return }
+        guard let destinationVC = destinationViewController else {
+            // Storyboard problem: tell the user instead of crashing or
+            // leaving a blank screen, and offer a re-instantiation retry.
+            let alert = UIAlertController(
+                title: "画面を開けませんでした",
+                message: "メイン画面の読み込みに失敗しました。「再試行」を押してください。直らない場合は、KazuSignを入れ直してください。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "再試行", style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.destinationViewController = self.storyboard?.instantiateViewController(withIdentifier: "tabBarController") as? TabBarController
+                self.transitionToMainInterface()
+            })
+            topmostViewController.present(alert, animated: true)
+            return
+        }
+        didTransitionToMainInterface = true
 
         embed(child: destinationVC)
 
@@ -228,14 +340,14 @@ final class LaunchViewController: UIViewController {
             }
             self.destinationViewController = destinationVC
             
-            Task.detached { @MainActor [weak self] in
+            Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if AppBootManager.shared.needsPairingPrompt {
-                    await AppBootManager.shared.promptForPairing(on: self)
+                    await AppBootManager.shared.promptForPairing(on: self.topmostViewController)
                 }
-                
+
                 if AppBootManager.shared.needsSideJITPrompt {
-                    SideJITManager.shared.presentJITPrompt(presentingVC: self)
+                    SideJITManager.shared.presentJITPrompt(presentingVC: self.topmostViewController)
                 }
             }
         }
@@ -255,11 +367,11 @@ final class LaunchViewController: UIViewController {
                         return SourceError.blocked(source, bundleIDs: blocked?.bundleIDs, existingSource: source)
                     }
                     guard !sourceErrors.isEmpty else { return }
-                    Task {
+                    Task { @MainActor in
                         for error in sourceErrors {
-                            let title = String(format: NSLocalizedString("“%@” Blocked", comment: ""), error.$source.name)
+                            let title = "「\(error.$source.name)」はブロックされています"
                             let message = [error.localizedDescription, error.recoverySuggestion].compactMap { $0 }.joined(separator: "\n\n")
-                            await self.presentAlert(title: title, message: message)
+                            await self.topmostViewController.presentAlert(title: title, message: message)
                         }
                     }
                 }

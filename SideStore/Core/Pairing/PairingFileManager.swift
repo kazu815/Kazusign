@@ -46,7 +46,11 @@ final class PairingFileManager: NSObject {
     }
 
     nonisolated func hasPairingFile(for mode: PairingProtocol) -> Bool {
-        return FileManager.default.fileExists(atPath: pairingFileURL(for: mode).path)
+        // KazuSign: a zero-byte file must not count as "configured";
+        // fetchPairingFile() would return nil and setup would lie.
+        let path = pairingFileURL(for: mode).path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        return ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) > 0
     }
 
     nonisolated func hasPairingFile() -> Bool {
@@ -57,7 +61,11 @@ final class PairingFileManager: NSObject {
         if let mode = persistedActiveProtocol, hasPairingFile(for: mode) {
             return true
         }
-        return false
+        // KazuSign: fall back to any stored file. Preferred/persisted can
+        // both be nil or stale (externally placed file, one protocol
+        // deleted) while a usable file is on disk; reporting "no pairing"
+        // then is a dead end with no way to re-select the existing file.
+        return hasPairingFile(for: .rppairing) || hasPairingFile(for: .lockdown)
     }
 
     nonisolated func metadata(for mode: PairingProtocol) -> PairingFileMetadata {
@@ -91,10 +99,13 @@ final class PairingFileManager: NSObject {
         if let targetPreferred, let contents = fetchPairingFile(for: targetPreferred) {
             return contents
         }
-        if let persisted = persistedActiveProtocol {
-            return fetchPairingFile(for: persisted)
+        if let persisted = persistedActiveProtocol,
+           let contents = fetchPairingFile(for: persisted) {
+            return contents
         }
-        return nil
+        // KazuSign: same fallback as hasPairingFile() so the two never
+        // disagree about whether a usable pairing file exists.
+        return fetchPairingFile(for: .rppairing) ?? fetchPairingFile(for: .lockdown)
     }
     
     nonisolated func migratePairingFilesIfNeeded() {
@@ -111,27 +122,41 @@ final class PairingFileManager: NSObject {
 
         let remoteRP = try? PairingFileManager.shared.parse(content: content, preferred: .rppairing)
         let lockdown = try? PairingFileManager.shared.parse(content: content, preferred: .lockdown)
+        // KazuSign: only treat a protocol as migrated when its file was
+        // actually written. Previously a failed write still deleted the
+        // legacy file and marked the protocol active, losing the only copy.
+        var wroteRemote = false
+        var wroteLockdown = false
         if let remoteRP {
-            let remoteContent = remoteRP.rawContent
-            try? remoteContent.write(to: remoteURL, atomically: true, encoding: .utf8)
-            debugLog("[PairingFileManager] Migrated remote pairing file to '\(remoteURL.path)'.")
+            wroteRemote = (try? remoteRP.rawContent.write(to: remoteURL, atomically: true, encoding: .utf8)) != nil
+                && hasPairingFile(for: .rppairing)
+            if wroteRemote {
+                debugLog("[PairingFileManager] Migrated remote pairing file to '\(remoteURL.path)'.")
+            }
         }
         if let lockdown {
-            let lockdownContent = lockdown.rawContent
-            try? lockdownContent.write(to: lockdownURL, atomically: true, encoding: .utf8)
-            debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
+            wroteLockdown = (try? lockdown.rawContent.write(to: lockdownURL, atomically: true, encoding: .utf8)) != nil
+                && hasPairingFile(for: .lockdown)
+            if wroteLockdown {
+                debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
+            }
         }
-        
-        
-        if #available(iOS 17.4, *), remoteRP != nil {
-            Self.shared.persistedActiveProtocol = .rppairing
-        } else if lockdown != nil {
-            Self.shared.persistedActiveProtocol = .lockdown
+
+        let migratedProtocol: PairingProtocol
+        if #available(iOS 17.4, *), wroteRemote {
+            migratedProtocol = .rppairing
+        } else if wroteLockdown {
+            migratedProtocol = .lockdown
+        } else if wroteRemote {
+            migratedProtocol = .rppairing
         } else {
+            // Keep the legacy file so the next launch can retry.
             debugLog("[PairingFileManager] The pairing file is either invalid or corrupted.")
             return
         }
-        
+        Self.shared.persistedActiveProtocol = migratedProtocol
+        Self.shared.preferredProtocol = migratedProtocol
+
         try? fileManager.removeItem(at: legacyURL)
         debugLog("[PairingFileManager] Removed legacy pairing file '\(legacyURL.path)'.")
         
@@ -149,14 +174,15 @@ final class PairingFileManager: NSObject {
         // Preferred Protocol row is display-only, so default to Remote
         // Pairing instead of failing the import.
         let parsed = try parse(content: contents, preferred: preferred ?? preferredProtocol ?? .rppairing)
-        preferredProtocol = parsed.mode
         let destinationURL = pairingFileURL(for: parsed.mode)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
-            try? fm.removeItem(at: destinationURL)
-        }
+        // KazuSign: atomic write replaces in place; deleting first lost the
+        // old pairing file when the write then failed.
         try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
+        preferredProtocol = parsed.mode
         debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
+        // KazuSign: keep preferred/persisted/reset in sync for every save
+        // path (import, edit, wireless, tvOS), not just importPairingFile.
+        persistedActiveProtocol = parsed.mode
         UserDefaults.standard.isPairingReset = false
         return parsed
     }
@@ -189,9 +215,17 @@ final class PairingFileManager: NSObject {
             try? fm.removeItem(at: fileURL)
             debugLog("[PairingFile] Deleted \(mode.rawValue) pairing file: \(fileURL.path)")
         }
+        // KazuSign: clear/promote stale pointers so the remaining file (if
+        // any) stays reachable instead of hasPairingFile() turning false.
+        let remaining: PairingProtocol? = [.rppairing, .lockdown]
+            .first(where: { $0 != mode && hasPairingFile(for: $0) })
         if mode == persistedActiveProtocol {
-            persistedActiveProtocol = nil
+            persistedActiveProtocol = remaining
         }
+        if mode == preferredProtocol {
+            preferredProtocol = remaining
+        }
+        UserDefaults.standard.isPairingReset = remaining == nil
     }
 
     func resetAllPairingFiles() {
@@ -209,6 +243,7 @@ final class PairingFileManager: NSObject {
         }
         UserDefaults.standard.isPairingReset = true
         persistedActiveProtocol = nil
+        preferredProtocol = nil
         debugLog("[PairingFile] Reset all pairing files.")
     }
 }

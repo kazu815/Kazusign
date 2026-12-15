@@ -23,6 +23,9 @@ final class ResignAltStoreViewController: UIViewController
     override func viewDidLoad()
     {
         super.viewDidLoad()
+        // KazuSign: popping via Back would leave the sign-in flow
+        // waiting forever; "Resign Later" is the exit.
+        self.navigationItem.hidesBackButton = true
         
         self.placeholderView.textLabel.isHidden = true
         

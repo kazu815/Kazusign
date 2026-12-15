@@ -93,6 +93,12 @@ public final class AuthManager: @unchecked Sendable {
         }
 
         AnisetteDataManager.shared.clearCache()
+
+        // KazuSign: per-account state must not leak into the next
+        // sign-in (stale device-registration flag made the account
+        // check report "completed" for a different team).
+        UserDefaults.standard.isDeviceRegistered = false
+        UserDefaults.standard.activeAppsLimit = nil
     }
     
     @discardableResult

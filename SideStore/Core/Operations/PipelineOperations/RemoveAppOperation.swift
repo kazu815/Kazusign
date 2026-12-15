@@ -23,8 +23,18 @@ final class RemoveAppOperation: BasePipelineOperation<InstallAppOperationContext
             throw OperationError.invalidParameters("RemoveAppOperation: self.context.installedApp is nil")
         }
         
+        // KazuSign itself must never be removed from management: without
+        // its record, self-refresh/expiry tracking silently stops.
+        var bundleIdentifier = ""
+        installedApp.managedObjectContext?.performAndWait {
+            bundleIdentifier = installedApp.bundleIdentifier
+        }
+        if bundleIdentifier.isAltStoreAppID {
+            throw OperationError.forbidden(failureReason: "KazuSign自身は削除できません。")
+        }
+
         let backgroundContext = self.context.dbBackgroundContext
-        
+
         await backgroundContext.perform {
             let installedAppInContext = backgroundContext.object(with: installedApp.objectID) as! InstalledApp
             CacheResignedMetadataOperation.clearCustomizations(for: installedAppInContext)

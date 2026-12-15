@@ -154,10 +154,17 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
 
         let bundleID: String
         if let parentAppBundle = parentAppBundle {
-            guard targetAppBundle.bundleIdentifier.hasPrefix(parentAppBundle.bundleIdentifier + ".") else {
-                throw OperationError.invalidApp(reason: "Extension bundle ID '\(targetAppBundle.bundleIdentifier)' does not start with parent bundle ID '\(parentAppBundle.bundleIdentifier)'.")
+            // Some IPAs ship extensions whose ID is not prefixed by the
+            // parent ID. Deriving a deterministic child ID keeps the
+            // extension under the (locked) resigned parent ID instead of
+            // dead-ending the whole install.
+            let suffix: String
+            if targetAppBundle.bundleIdentifier.hasPrefix(parentAppBundle.bundleIdentifier + ".") {
+                suffix = String(targetAppBundle.bundleIdentifier.dropFirst(parentAppBundle.bundleIdentifier.count))
+            } else {
+                suffix = "." + (targetAppBundle.bundleIdentifier.split(separator: ".").last.map(String.init) ?? "extension")
+                self.debugLog("[FetchProvisioningProfiles] Extension bundle ID '\(targetAppBundle.bundleIdentifier)' is not prefixed by parent '\(parentAppBundle.bundleIdentifier)'; using derived suffix '\(suffix)'.")
             }
-            let suffix = String(targetAppBundle.bundleIdentifier.dropFirst(parentAppBundle.bundleIdentifier.count))
             bundleID = parentID + suffix
             self.debugLog("[FetchProvisioningProfiles] Extension bundleID with suffix: \(bundleID)")
         } else {
@@ -214,12 +221,38 @@ private extension FetchProvisioningProfilesOperation{
             self.debugLog("[FetchProvisioningProfiles] Found existing App ID on portal: \(appID.bundleIdentifier)")
             return appID
         } else {
-            let requiredAppIDs = 1 + targetAppBundle.appExtensions.count
+            // Count only IDs that do not exist on the portal yet, so an
+            // update whose extension IDs are already registered is not
+            // falsely blocked.
+            let candidateIDs: [String]
+            if self.context.useMainProfile {
+                candidateIDs = [bundleIdentifier]
+            } else {
+                candidateIDs = [bundleIdentifier] + targetAppBundle.appExtensions.map { ext in
+                    if ext.bundleIdentifier.hasPrefix(targetAppBundle.bundleIdentifier + ".") {
+                        return bundleIdentifier + String(ext.bundleIdentifier.dropFirst(targetAppBundle.bundleIdentifier.count))
+                    }
+                    return bundleIdentifier + "." + (ext.bundleIdentifier.split(separator: ".").last.map(String.init) ?? "extension")
+                }
+            }
+            let existingIDs = Set(appIDs.map { $0.bundleIdentifier.lowercased() })
+            let requiredAppIDs = candidateIDs.filter { !existingIDs.contains($0.lowercased()) }.count
             let availableAppIDs = max(0, Team.maximumFreeAppIDs - appIDs.count)
             self.verboseLog("[FetchProvisioningProfiles] App ID not found on portal for '\(bundleIdentifier)'. Required: \(requiredAppIDs), Available: \(availableAppIDs) (teamType: \(team.type))")
-            
-            let sortedExpirationDates = appIDs.compactMap { $0.expirationDate }.sorted(by: { $0 < $1 })
-            
+
+            // KazuSign: this check was computed but never enforced, so the
+            // free-account weekly App ID limit surfaced as a raw Apple
+            // portal error. Fail before registering anything (a partial
+            // registration would burn App IDs and still not install).
+            if team.type == .free, availableAppIDs < requiredAppIDs {
+                let sortedExpirationDates = appIDs.compactMap { $0.expirationDate }.sorted(by: { $0 < $1 })
+                throw OperationError.appIDLimitReached(
+                    available: availableAppIDs,
+                    required: requiredAppIDs,
+                    earliestExpiration: sortedExpirationDates.first
+                )
+            }
+
             let appIDName = self.sanitizeAppIDName(name: name, bundleIdentifier: bundleIdentifier)
             
             self.debugLog("[FetchProvisioningProfiles] Calling DeveloperPortalProxy.shared.addAppID with name '\(appIDName)' and identifier '\(bundleIdentifier)'...")
@@ -448,6 +481,12 @@ private extension FetchProvisioningProfilesOperation{
             }
         }
 
+        // Already team-suffixed (e.g. resigned by another tool with the
+        // same team): appending again would create a different group and
+        // split the shared container from the existing app.
+        if groupIdentifier.hasSuffix("." + team.identifier) {
+            return groupIdentifier
+        }
         return groupIdentifier + "." + team.identifier
     }
 }

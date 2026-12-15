@@ -68,8 +68,12 @@ public enum AppConstants {
         public static let defaultODAMetadataURL       = URL(string: "https://zzz.haus/oda.json")!
         public static var defaultODAMetadataURLString: String { defaultODAMetadataURL.absoluteString }
 
-        // KazuSign: upstream defaults currently get 503 from Apple sign-in;
-        // use the iTunes-style values known to be accepted.
+        // KazuSign: fallback identity only. The identity actually sent
+        // must match the ADI kind that produced the anisette data, so
+        // AnisetteProvider overrides these with the chosen remote
+        // server's own /v3/client_info at fetch time. Sending this
+        // Windows identity with on-device (Android ADI) or Mac-server
+        // data is what produced the SPIM 503 / PTM-TK 401 pair.
         public static let defaultClientInfo           = "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.iTunes/12.12.4.1)>"
         public static let defaultUserAgent            = "akd/1.0 CFNetwork/808.1.4"
 
@@ -97,7 +101,7 @@ public enum AppConstants {
 
         public enum Servers {
             public static let defaultSource        = "https://servers.sidestore.io/servers.json"
-            public static let defaultServerURL     = "https://ani.sidestore.io"
+            public static let defaultServerURL     = "https://new.ani.sidestore.io"
             public static let connectivityCheckURL = URL(string: "https://www.apple.com/library/test/success.html")!
         }
 
@@ -143,6 +147,11 @@ public enum AppConstants {
         public static let sideStoreGitHub           = URL(string: "https://github.com/SideStore")!
         public static let sideStoreIssues           = URL(string: "https://github.com/SideStore/SideStore/issues")!
         public static let sideStoreDiscord          = URL(string: "https://discord.gg/sidestore-949183273383395328")!
+
+        // KazuSign (this fork). Support/feedback links must go here, not
+        // to the upstream SideStore accounts above.
+        public static let kazuSignGitHub            = URL(string: "https://github.com/kazu815/Kazusign")!
+        public static let kazuSignIssues            = URL(string: "https://github.com/kazu815/Kazusign/issues")!
     }
 
     public enum Minimuxer {

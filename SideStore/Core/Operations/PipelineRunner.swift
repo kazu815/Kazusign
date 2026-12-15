@@ -143,9 +143,22 @@ final class PipelineRunner: Sendable
             }
         }
         
+        // KazuSign: removing a deactivated app's record/backup is purely
+        // local. Requiring minimuxer (VPN/pairing) and an authenticated
+        // team for it made the record undeletable exactly when the user
+        // most needs to delete it (signed out, VPN off, pairing broken).
+        let isLocalOnly = operations.allSatisfy { operation in
+            switch operation {
+            case .removeApp, .removeDeactivatedApp: return true
+            default: return false
+            }
+        }
+
         /* Minimuxer Readiness Check */
         do {
-            try await ensureMinimuxerReady()
+            if !isLocalOnly {
+                try await ensureMinimuxerReady()
+            }
         } catch let opError as OperationError {
             group.error = opError
             for operation in operations {
@@ -178,6 +191,7 @@ final class PipelineRunner: Sendable
         }
         
         do {
+            if !isLocalOnly {
             let preflightContext = StandaloneOperationContext(steps: .preflightChecks, dbBackgroundContext: group.dbContext)
             let validateOp = try PreflightChecksOperation(
                 operations: unhandledOperations,
@@ -185,6 +199,7 @@ final class PipelineRunner: Sendable
                 context: preflightContext
             )
             try await validateOp.execute()
+            }
         } catch {
             group.error = error
             for operation in operations {
@@ -273,13 +288,43 @@ final class PipelineRunner: Sendable
             await WidgetDataManager.publishCurrentInstalledApps(in: dbContext)
             debugLog("[AppManager] performOperation: Reloading COMPLETE for widget timelines.")
             
-            if result.bundleIdentifier == StoreApp.altstoreAppID {
+            // KazuSign anti-split: record the actual resigned ID only
+            // after success (first IPA installs are not InstalledApp at
+            // preflight time, so this is the first point the final ID is
+            // known for every route). Deliberate delete/remove unlocks so
+            // a later reinstall is not blocked forever.
+            switch operation {
+            case .install:
+                KazuSignAntiSplitGuard.recordSuccess(
+                    originalBundleID: result.bundleIdentifier,
+                    resignedBundleID: result.resignedBundleIdentifier,
+                    overwriteStaleLock: true
+                )
+            case .update, .reinstall, .refresh, .resign, .activate:
+                KazuSignAntiSplitGuard.recordSuccess(
+                    originalBundleID: result.bundleIdentifier,
+                    resignedBundleID: result.resignedBundleIdentifier,
+                    overwriteStaleLock: false
+                )
+            case .deleteApp, .removeApp, .removeDeactivatedApp:
+                KazuSignAntiSplitGuard.unlock(originalBundleID: bundleID)
+            case .deactivate, .backup, .restore:
+                break
+            }
+
+            // Expiration warnings for every managed app, not just
+            // KazuSign itself: other apps expiring silently was only
+            // visible after they stopped launching.
+            switch operation {
+            case .install, .update, .reinstall, .refresh, .resign, .activate:
                 let context = StandaloneOperationContext(steps: .scheduleExpirationWarningNotification, dbBackgroundContext: group.dbContext)
                 let scheduleNotifOp = try ScheduleExpirationWarningNotificationOperation(
                     installedApp: result,
                     context: context
                 )
                 try await scheduleNotifOp.execute()
+            default:
+                break
             }
             await CellularRefreshManager.shared.turnOnDataIfNeeded()
         } catch {

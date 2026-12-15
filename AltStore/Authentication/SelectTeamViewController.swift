@@ -15,6 +15,28 @@ final class SelectTeamViewController: UITableViewController
     public var completionHandler: ((Result<ALTTeam, Swift.Error>)  -> Void)?
     
     private var prototypeHeaderFooterView: SettingsHeaderFooterView!
+    private var didComplete = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // KazuSign: without a cancel button, going back left the
+        // sign-in operation waiting forever. Hide Back and provide an
+        // explicit cancel that completes the flow.
+        self.navigationItem.hidesBackButton = true
+        self.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "キャンセル",
+            style: .plain,
+            target: self,
+            action: #selector(cancelSelection)
+        )
+        self.title = "チームを選択"
+    }
+
+    @objc private func cancelSelection() {
+        guard !self.didComplete else { return }
+        self.didComplete = true
+        self.completionHandler?(.failure(OperationError.cancelled))
+    }
     
     #if !os(tvOS)
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -31,7 +53,11 @@ final class SelectTeamViewController: UITableViewController
     }
     
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        return self.completionHandler!(.success((self.teams?[indexPath.row])!))
+        // Guard double-taps: resuming the continuation twice crashes.
+        guard !self.didComplete, let team = self.teams?[indexPath.row] else { return }
+        self.didComplete = true
+        tableView.isUserInteractionEnabled = false
+        self.completionHandler?(.success(team))
     }
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -52,7 +78,7 @@ final class SelectTeamViewController: UITableViewController
     }
     
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        "Teams"
+        "開発者チーム"
     }
     
 }

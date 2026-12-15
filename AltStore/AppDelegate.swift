@@ -168,27 +168,29 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if isFirstLaunch
         {
             UserDefaults.standard.firstLaunch = Date()
+            UserDefaults.standard.set(true, forKey: MaintenanceManager.pendingFirstLaunchCleanupDefaultsKey)
         }
         
         Task.detached(priority: .userInitiated) {
             do
             {
                 await MaintenanceManager.shared.performDatabaseMigrationIfNeeded()
-                
+
+                // Clear stale credentials from a previous install BEFORE
+                // the database starts and onboarding becomes interactive.
+                // Doing it afterwards raced a fast onboarding sign-in and
+                // silently signed the user back out.
+                await MaintenanceManager.shared.performFirstLaunchCleanupIfNeeded()
+
                 debugLog("Starting DatabaseManager...")
                 try await DatabaseManager.shared.start()
                 debugLog("Started DatabaseManager.")
-                
+
                 debugLog("Reconciling any staged drafts started...")
                 await Self.reconcileSelfReinstallationIfNeeded()
                 debugLog("Reconcile any staged drafts completed.")
-                
+
                 await WidgetDataManager.publishCurrentInstalledAppsIfNeeded(in: DatabaseManager.shared.viewContext)
-                
-                if isFirstLaunch
-                {
-                    await AuthManager.shared.signOut()
-                }
 
                 // Perform one-time maintenance tasks after database is started
                 await MaintenanceManager.shared.performMaintenanceIfNeeded()
@@ -379,6 +381,12 @@ extension AppDelegate
 {
     private func prepareForBackgroundFetch()
     {
+        // KazuSign: without this the minimum background fetch interval
+        // stays at the system default (never), so performFetch — the
+        // automatic refresh entry point — may never fire and expiry
+        // depends entirely on the Shortcut automation.
+        UIApplication.shared.setMinimumBackgroundFetchInterval(UIApplication.backgroundFetchIntervalMinimum)
+
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { (success, error) in
             // no-op
         }
@@ -415,8 +423,8 @@ extension AppDelegate
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: threeHours, repeats: false)
             
             let content = UNMutableNotificationContent()
-            content.title = NSLocalizedString("App Refresh Tip", comment: "")
-            content.body = NSLocalizedString("The more you open KazuSign, the more chances it's given to refresh apps in the background.", comment: "")
+            content.title = "自動更新のヒント"
+            content.body = "KazuSignを時々開くと、バックグラウンドでアプリを自動更新できる機会が増えます。確実にするには、ショートカットのオートメーションで毎日「Refresh All Apps」を実行してください。"
             
             let request = UNNotificationRequest(identifier: "background-refresh-reminder5", content: content, trigger: trigger)
             UNUserNotificationCenter.current().add(request)

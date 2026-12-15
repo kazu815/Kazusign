@@ -86,15 +86,27 @@ public final class FileImportHandler {
         do {
             try PairingFileManager.shared.importPairingFile(from: fileURL)
             debugLog("[FileImportHandler] Successfully saved imported pairing file")
+            // KazuSign: importing alone left minimuxer unstarted (and the
+            // pairing prompt up) until relaunch.
+            if let pairingFile = PairingFileManager.shared.fetchPairingFile() {
+                Task {
+                    do {
+                        try await AppBootManager.shared.startMinimuxer(pairingFile: pairingFile)
+                        AppBootManager.shared.needsPairingPrompt = false
+                    } catch {
+                        debugLog("[FileImportHandler] startMinimuxer after import failed: \(error)")
+                    }
+                }
+            }
             if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Pairing File Imported Successfully!", comment: ""), detailText: nil)
+                let toast = ToastView(text: "ペアリングファイルを取り込みました", detailText: "WireGuardで「KazuSign」トンネルをオンにしてください。")
                 toast.show(in: topVC)
             }
             return true
         } catch {
             debugLog("[FileImportHandler] Failed to save imported pairing file: \(error)")
             if let topVC = UIApplication.shared.topViewController() {
-                let toast = ToastView(text: NSLocalizedString("Failed to save Pairing File", comment: ""), detailText: nil)
+                let toast = ToastView(text: "ペアリングファイルを取り込めませんでした", detailText: "PCで作り直した有効なファイルを選んでください。")
                 toast.show(in: topVC)
             }
             return false

@@ -213,6 +213,8 @@ class ConsoleLogViewModel: ObservableObject {
 public struct ConsoleLogView: View {
     
     @ObservedObject var viewModel: ConsoleLogViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showShareError = false
     @State private var scrollToBottom: Bool = false  // State variable to trigger scroll
     @State private var searchBarState: Bool = false
     @FocusState private var isSearchFieldFocused: Bool
@@ -243,6 +245,12 @@ public struct ConsoleLogView: View {
            
            // Custom Header Bar (similar to QuickLook's preview screen)
            HStack(spacing: 12) {
+               SwiftUI.Button(action: { dismiss() }) {
+                   Image(systemName: "xmark.circle.fill")
+                       .foregroundColor(.white)
+                       .imageScale(.large)
+               }
+               .accessibilityLabel("閉じる")
                Text(viewModel.activeHeaderTitle)
                    .font(.system(size: 22, weight: .semibold))
                    .foregroundColor(.white)
@@ -285,7 +293,11 @@ public struct ConsoleLogView: View {
 
                 SwiftUI.Button(action: {
                     #if !os(tvOS)
-                    showShareSheet = true
+                    if FileManager.default.fileExists(atPath: viewModel.activeLogURL.path) {
+                        showShareSheet = true
+                    } else {
+                        showShareError = true
+                    }
                     #else
                     if let topVC = UIApplication.shared.topViewController() {
                         TVWebFileTransferManager.shared.startExport(fileURL: viewModel.activeLogURL, title: "Export Log", presentingVC: topVC)
@@ -486,7 +498,12 @@ public struct ConsoleLogView: View {
         .sheet(isPresented: $showShareSheet) {
             ActivityViewController(activityItems: [viewModel.activeLogURL])
         }
-        .fileImporter(
+        .alert("ログファイルがありません", isPresented: $showShareError) {
+            SwiftUI.Button("OK", role: .cancel) {}
+        } message: {
+            Text("共有できるログファイルがまだ作成されていません。")
+        }
+        .kazuFileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: [.plainText, .text, .data, UTType(filenameExtension: "log") ?? .plainText],
             allowsMultipleSelection: false

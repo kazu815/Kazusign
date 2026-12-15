@@ -207,7 +207,7 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
 public func ensureMinimuxerReady() async throws {
     if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
         throw OperationError.invalidVPN(
-            reason: "Cellular Refreshが有効だとWireGuardが止まるため更新できません。設定でCellular Refreshをオフにしてください。"
+            reason: "Cellular Refreshが有効だとWireGuardが止まります。設定でCellular Refreshをオフにしてください"
         )
     }
     if !CellularRefreshManager.shared.isEnabled {
@@ -248,8 +248,10 @@ extension MinimuxerError {
         case .invalidPairing(_, let reason):    return .invalidPairingFile(reason: reason)
         case .notStarted(let reason):           return .minimuxerNotStarted(reason: reason)
         case .pairingNotLoaded(let reason):            return .pairingNotComplete(reason: reason)
-        case .connectionModeNotConfigured(let reason): return .invalidParameters(reason)
-        default:                                       return .invalidParameters(self.description)
+        case .connectionModeNotConfigured(let reason): return .invalidVPN(reason: reason)
+        // KazuSign: unknown minimuxer errors still need Japanese guidance,
+        // not a bare English "Invalid parameters".
+        default:                                       return .noDevice(reason: self.description)
         }
     }
 }
@@ -493,15 +495,27 @@ extension Result {
 func minimuxerSwitchPairingProtocol(to proto: PairingProtocol) async throws {
     defer { debugLog("[KazuSign] minimuxerSwitchPairingProtocol(.\(proto)) completed") }
     debugLog("[KazuSign] minimuxerSwitchPairingProtocol(.\(proto)) invoked")
+    // KazuSign: startMinimuxer reads preferredProtocol, so move both
+    // pointers for the switch but restore them on failure instead of
+    // leaving persisted pointing at a missing/unstarted protocol.
+    let previousPersisted = PairingFileManager.shared.persistedActiveProtocol
+    let previousPreferred = PairingFileManager.shared.preferredProtocol
     PairingFileManager.shared.persistedActiveProtocol = proto
+    PairingFileManager.shared.preferredProtocol = proto
     #if !targetEnvironment(simulator)
-    try await withRemotePairingRetry {
-        debugLog("[KazuSign] switchPairingProtocol(to: \(proto.rawValue)) entered")
-        guard let pf = PairingFileManager.shared.fetchPairingFile(for: proto) else {
-            throw MinimuxerError.pairingNotLoaded("Missing pairing file for \(proto.rawValue)")
+    do {
+        try await withRemotePairingRetry {
+            debugLog("[KazuSign] switchPairingProtocol(to: \(proto.rawValue)) entered")
+            guard let pf = PairingFileManager.shared.fetchPairingFile(for: proto) else {
+                throw MinimuxerError.pairingNotLoaded("Missing pairing file for \(proto.rawValue)")
+            }
+            try await minimuxerStop()
+            try await AppBootManager.shared.startMinimuxer(pairingFile: pf)
         }
-        try await minimuxerStop()
-        try await AppBootManager.shared.startMinimuxer(pairingFile: pf)
+    } catch {
+        PairingFileManager.shared.persistedActiveProtocol = previousPersisted
+        PairingFileManager.shared.preferredProtocol = previousPreferred
+        throw error
     }
     #endif
 }

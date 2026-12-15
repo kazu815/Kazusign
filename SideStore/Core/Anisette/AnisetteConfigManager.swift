@@ -130,8 +130,31 @@ public actor AnisetteConfigManager {
             return config
         }()
 
-        let resolvedClientInfo   = (udClientInfo?.isEmpty == false ? udClientInfo : fileConfig?.clientInfo) ?? AppConstants.Anisette.defaultClientInfo
-        let resolvedUserAgent    = (udUserAgent?.isEmpty == false ? udUserAgent : fileConfig?.userAgent) ?? AppConstants.Anisette.defaultUserAgent
+        // KazuSign: a previously saved copy of the upstream defaults (e.g.
+        // from opening/saving the custom config screen before build-22)
+        // must not override the iTunes-style defaults that fixed the
+        // Apple sign-in 503. Treat the legacy upstream values, and empty
+        // values, as "not customized".
+        func usable(_ value: String?, legacyDefault: String) -> String? {
+            guard let value else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Exact-match against the legacy default was not enough:
+            // a saved "<MacBookPro..> <macOS;26.6;..>" (fetched/saved
+            // overrides, or with stray whitespace) slipped through.
+            // Apple drops "<macOS;" and Xcode client infos at the
+            // GrandSlam edge with HTTP 503, so treat any such saved
+            // value as not customized.
+            guard !trimmed.isEmpty, trimmed != legacyDefault,
+                  !trimmed.contains("<macOS;"),
+                  !trimmed.contains("com.apple.dt.Xcode") else { return nil }
+            return trimmed
+        }
+        let resolvedClientInfo   = usable(udClientInfo, legacyDefault: Constants.Anisette.defaultClientInfo)
+            ?? usable(fileConfig?.clientInfo, legacyDefault: Constants.Anisette.defaultClientInfo)
+            ?? AppConstants.Anisette.defaultClientInfo
+        let resolvedUserAgent    = usable(udUserAgent, legacyDefault: Constants.Anisette.defaultUserAgent)
+            ?? usable(fileConfig?.userAgent, legacyDefault: Constants.Anisette.defaultUserAgent)
+            ?? AppConstants.Anisette.defaultUserAgent
         let resolvedDeviceID     = (udDeviceID?.isEmpty == false ? udDeviceID : fileConfig?.customDeviceID)
         let resolvedLocalUserID  = (udLocalUserID?.isEmpty == false ? udLocalUserID : fileConfig?.customLocalUserID)
         let resolvedLocale       = (udLocale?.isEmpty == false ? udLocale : fileConfig?.customLocale)
@@ -168,18 +191,36 @@ public actor AnisetteConfigManager {
     }
 
     public func resolvedXcodeVersion() async -> String {
-        return loadConfig().customXcodeVersion ?? "26.0 (26A242)"
+        let custom = loadConfig().customXcodeVersion?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (custom?.isEmpty == false ? custom : nil) ?? "26.0 (26A242)"
     }
     
     public func saveConfig(_ config: AnisetteConfig) {
+        // KazuSign: don't freeze the current defaults (or the legacy
+        // upstream defaults) as "custom" values; store them as unset so
+        // future default changes (like the 503 fix) actually take effect.
+        var config = config
+        config.clientInfo = config.clientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.userAgent = config.userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if config.clientInfo == AppConstants.Anisette.defaultClientInfo
+            || config.clientInfo == Constants.Anisette.defaultClientInfo
+            || config.clientInfo.contains("<macOS;")
+            || config.clientInfo.contains("com.apple.dt.Xcode") {
+            config.clientInfo = ""
+        }
+        if config.userAgent == AppConstants.Anisette.defaultUserAgent
+            || config.userAgent == Constants.Anisette.defaultUserAgent {
+            config.userAgent = ""
+        }
         let encoder = Foundation.JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
         if let data = try? encoder.encode(config) {
             try? data.write(to: configFileURL, options: .atomic)
         }
         let ud = UserDefaults.standard
-        ud.customAnisetteClientInfo   = config.clientInfo
-        ud.customAnisetteUserAgent    = config.userAgent
+        ud.customAnisetteClientInfo   = config.clientInfo.isEmpty ? nil : config.clientInfo
+        ud.customAnisetteUserAgent    = config.userAgent.isEmpty ? nil : config.userAgent
         ud.customAnisetteDeviceID     = config.customDeviceID
         ud.customAnisetteLocalUserID  = config.customLocalUserID
         ud.customAnisetteLocale       = config.customLocale
@@ -243,6 +284,29 @@ public actor AnisetteConfigManager {
         return try? encoder.encode(config)
     }
     
+    /// KazuSign: drop the provisioned identity (adi.pb + identifier)
+    /// so the next fetch re-provisions from scratch. Required when
+    /// the ADI kind changes (on-device Android vs remote Mac/Windows
+    /// server) or provisioning failed partway (SPIM ok, PTM/TK 401):
+    /// reusing a blob/identifier minted for another identity makes
+    /// Apple reject finishMachineProvisioning. Optionally also clears
+    /// identity-bound overrides (deviceID/localUserID/serial/routing)
+    /// saved from a previous server, which otherwise get mixed into
+    /// the new identity's headers.
+    public func resetProvisionedIdentity(clearOverrides: Bool) {
+        anisetteAdiBlob = nil
+        anisetteIdentifier = nil
+        if clearOverrides {
+            var config = loadConfig()
+            config.customDeviceID = nil
+            config.customLocalUserID = nil
+            config.customSerialNumber = nil
+            config.customRoutingInfo = nil
+            saveConfig(config)
+        }
+        debugLog("[AnisetteConfigManager] Provisioned identity reset (clearOverrides: \(clearOverrides))")
+    }
+
     @discardableResult
     public nonisolated func resetToDefaults() -> AnisetteConfig {
         let ud = UserDefaults.standard

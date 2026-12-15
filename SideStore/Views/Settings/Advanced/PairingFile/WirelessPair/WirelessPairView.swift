@@ -112,16 +112,25 @@ struct WirelessPairView: View {
                         .transition(.opacity)
                 }
                 
+                // KazuSign: closing the PIN sheet used to lose the code
+                // forever while pairing kept waiting for it.
+                if viewModel.pinCode != nil && !viewModel.isPinDialogPresented {
+                    SwiftUI.Button("ペアリングコードを表示") {
+                        viewModel.isPinDialogPresented = true
+                    }
+                    .font(.headline)
+                }
+
                 Spacer()
-                
+
                 // Main Button
                 SwiftUI.Button(action: togglePairing) {
                     HStack {
                         if viewModel.isAdvertising {
-                            Text("Stop Pairing Server")
+                            Text("ペアリングを停止")
                                 .transition(.scale.combined(with: .opacity))
                         } else {
-                            Text("Start Pairing Server")
+                            Text("ペアリングサーバーを開始")
                                 .transition(.scale.combined(with: .opacity))
                         }
                     }
@@ -147,10 +156,15 @@ struct WirelessPairView: View {
                     debugLog("[WirelessPairView] Trailing toolbar bolt button tapped -> openClientDialog()")
                     viewModel.openClientDialog()
                 } label: {
-                    Image(systemName: "bolt.horizontal.fill")
-                        .font(.system(size: 16, weight: .medium))
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 16, weight: .medium))
+                        Text("相手に接続")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
                 }
-                .accessibilityLabel("Connect to Target Device")
+                .disabled(viewModel.isAdvertising)
+                .accessibilityLabel("相手の端末に接続してペアリング")
             }
         }
         .onAppear {
@@ -158,6 +172,11 @@ struct WirelessPairView: View {
         }
         .onDisappear {
             debugLog("[WirelessPairView] onDisappear (isAdvertising=\(viewModel.isAdvertising))")
+            // KazuSign: do not leave a session running with no UI to stop it.
+            if viewModel.isAdvertising {
+                viewModel.stopPairing()
+            }
+            viewModel.stopDiscovery()
         }
         .sheet(isPresented: $viewModel.isTargetDialogPresented) {
             if #available(iOS 16.0, tvOS 16.0, *) {
@@ -169,38 +188,47 @@ struct WirelessPairView: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { viewModel.pinCode != nil },
-            set: { if !$0 { viewModel.pinCode = nil } }
+            get: { viewModel.isPinDialogPresented && viewModel.pinCode != nil },
+            set: { if !$0 { viewModel.isPinDialogPresented = false } }
         )) {
             if let pin = viewModel.pinCode {
                 if #available(iOS 16.0, tvOS 16.0, *) {
                     WirelessPairPinDialog(pin: pin) {
-                        viewModel.pinCode = nil
+                        viewModel.isPinDialogPresented = false
                     }
                     .presentationDetents([.fraction(0.45), .medium])
                     .presentationDragIndicator(.hidden)
                     .interactiveDismissDisabled(true)
                 } else {
                     WirelessPairPinDialog(pin: pin) {
-                        viewModel.pinCode = nil
+                        viewModel.isPinDialogPresented = false
                     }
                     .interactiveDismissDisabled(true)
                 }
             }
         }
-        .alert("Enter Pairing PIN", isPresented: $viewModel.isPinPromptPresented) {
-            TextField("6-digit PIN", text: $viewModel.enteredPin)
+        .alert("ペアリングPINを入力", isPresented: $viewModel.isPinPromptPresented) {
+            TextField("6桁のPIN", text: $viewModel.enteredPin)
                 .keyboardType(.numberPad)
-            SwiftUI.Button("Pair") {
+            SwiftUI.Button("ペアリング") {
                 viewModel.submitEnteredPin()
             }
-            SwiftUI.Button("Cancel", role: .cancel) {
+            SwiftUI.Button("キャンセル", role: .cancel) {
                 viewModel.cancelPinPrompt()
             }
         } message: {
-            Text("Enter the 6-digit code displayed on your Apple TV / device screen.")
+            Text("相手の画面に表示された6桁のコードを入力してください。")
         }
-        .sheet(isPresented: $viewModel.isShareSheetPresented) {
+        // KazuSign: a presented sheet with a nil URL is a blank dead end.
+        .sheet(isPresented: Binding(
+            get: { viewModel.isShareSheetPresented && viewModel.shareSheetURL != nil },
+            set: {
+                if !$0 {
+                    viewModel.isShareSheetPresented = false
+                    viewModel.shareSheetURL = nil
+                }
+            }
+        )) {
             if let fileURL = viewModel.shareSheetURL {
                 ActivityViewController(activityItems: [fileURL])
             }

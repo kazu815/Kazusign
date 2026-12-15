@@ -51,6 +51,7 @@ struct UserCustomizationsView: View {
     @State private var isFileSizeVerificationEnabled: Bool = UserDefaults.standard.isFileSizeVerificationEnabled
     @State private var permissionCheckingDisabled: Bool = UserDefaults.standard.permissionCheckingDisabled
     @State private var isCellularRefreshEnabled: Bool = UserDefaults.standard.isCellularRefreshEnabled
+    @State private var showResetCellularConfirmation: Bool = false
     @State private var turnOnDataShortcutName: String = UserDefaults.standard.turnOnDataShortcutName
     @State private var turnOffDataShortcutName: String = UserDefaults.standard.turnOffDataShortcutName
     @State private var turnOnBaseDelayText: String = {
@@ -94,7 +95,7 @@ struct UserCustomizationsView: View {
                         .foregroundColor(Color.white.opacity(0.6))
                         .padding(.horizontal, 16)
                     
-                    NavigationLink(destination: ThemePickerView()) {
+                    KazuPushLink(destination: ThemePickerView()) {
                         HStack {
                             Text("Theme Manager")
                                 .font(.system(size: 17, weight: .bold))
@@ -141,7 +142,7 @@ struct UserCustomizationsView: View {
                         
                         divider
                         
-                        NavigationLink(destination: AnisetteDataView()) {
+                        KazuPushLink(destination: AnisetteDataView()) {
                             HStack {
                                 Text("Anisette Client Configuration")
                                     .font(.system(size: 17, weight: .bold))
@@ -191,7 +192,7 @@ struct UserCustomizationsView: View {
                         .padding(.horizontal, 16)
                     
                     VStack(spacing: 0) {
-                        NavigationLink(destination: SideSignConfigurationView()) {
+                        KazuPushLink(destination: SideSignConfigurationView()) {
                             HStack {
                                 Text("SideSign Client Configuration")
                                     .font(.system(size: 17, weight: .bold))
@@ -311,7 +312,7 @@ struct UserCustomizationsView: View {
                                     .foregroundColor(.white)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text("Exports KazuSign.conf to import into WireGuard VPN app")
+                                Text("KazuSign.confを書き出してWireGuardに取り込みます（トンネル名「KazuSign」）")
                                     .font(.system(size: 12, weight: .regular))
                                     .foregroundColor(Color.white.opacity(0.6))
                                     .multilineTextAlignment(.leading)
@@ -454,41 +455,47 @@ struct UserCustomizationsView: View {
         #if !os(tvOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
-        .alert("Restart Required", isPresented: $showAnisetteRestartConfirmation) {
-            SwiftUI.Button("Restart Now", role: .destructive) {
+        .alert("モバイルデータ設定をリセットしますか？", isPresented: $showResetCellularConfirmation) {
+            SwiftUI.Button("リセット", role: .destructive) { resetCellularDefaults() }
+            SwiftUI.Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("ショートカット名と待機時間の設定がデフォルトに戻ります。")
+        }
+        .alert("再起動が必要です", isPresented: $showAnisetteRestartConfirmation) {
+            SwiftUI.Button("今すぐ再起動", role: .destructive) {
                 Task {
                     await AuthManager.shared.signOut(keepCertificate: true, keepAnisetteData: false)
                     UserDefaults.standard.useOnDeviceAnisette = useOnDeviceAnisette
                     exit(0)
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {
+            SwiftUI.Button("キャンセル", role: .cancel) {
                 useOnDeviceAnisette = UserDefaults.standard.useOnDeviceAnisette
             }
         } message: {
-            Text("Changing Anisette config will invalidate your current provisioned Anisette data and you will be signed out.\n\nThis action will require a restart, do you want to proceed?")
+            Text("Anisette設定を変更すると、現在のAnisetteデータは無効になり、サインアウトされます。\n\n再起動が必要です。続けますか？")
         }
-        .alert("Restart Required", isPresented: $showEMPRestartConfirmation) {
-            SwiftUI.Button("Restart Now", role: .destructive) {
+        .alert("再起動が必要です", isPresented: $showEMPRestartConfirmation) {
+            SwiftUI.Button("今すぐ再起動", role: .destructive) {
                 enableEMPforWireguard = pendingEMPOption
                 UserDefaults.standard.enableEMPforWireguard = pendingEMPOption
                 exit(0)
             }
-            SwiftUI.Button("Cancel", role: .cancel) {}
+            SwiftUI.Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("Changing the EMProxy setting requires restarting KazuSign. If canceled, changes will not be saved.")
+            Text("EMProxy設定の変更にはKazuSignの再起動が必要です。キャンセルすると変更は保存されません。")
         }
-        .alert("Restart Required", isPresented: $showBackendRestartConfirmation) {
-            SwiftUI.Button("Restart Now", role: .destructive) {
+        .alert("再起動が必要です", isPresented: $showBackendRestartConfirmation) {
+            SwiftUI.Button("今すぐ再起動", role: .destructive) {
                 if let newBackend = pendingBackendOption {
                     applyBackendChange(newBackend, restartRequired: true)
                 }
             }
-            SwiftUI.Button("Cancel", role: .cancel) {
+            SwiftUI.Button("キャンセル", role: .cancel) {
                 pendingBackendOption = nil
             }
         } message: {
-            Text("Changing the Minimuxer backend requires restarting KazuSign. If canceled, changes will not be saved.")
+            Text("Minimuxerバックエンドの変更にはKazuSignの再起動が必要です。キャンセルすると変更は保存されません。")
         }
         .alert(pendingPreferIPAOngoing ? "Prefer Resigned IPA" : "Prefer App Bundle", isPresented: $showPreferIPAToggleAlert) {
             SwiftUI.Button("Switch") {
@@ -669,7 +676,7 @@ struct UserCustomizationsView: View {
 
                 divider
 
-                SwiftUI.Button(action: resetCellularDefaults) {
+                SwiftUI.Button(action: { showResetCellularConfirmation = true }) {
                     HStack {
                         Spacer()
                         Text("Reset to Defaults")
@@ -1031,14 +1038,20 @@ struct UserCustomizationsView: View {
     }
 
     private func exportWireGuardConfig() {
-        guard let url = Bundle.main.url(forResource: "KazuSign", withExtension: "conf") ?? Bundle.main.url(forResource: "SideStore", withExtension: "conf") else { // KazuSign: bundle resource keeps upstream name
+        // KazuSign: exporting the conf implies the WireGuard route; without
+        // EMProxy enabled the imported tunnel alone cannot refresh.
+        UserDefaults.standard.enableEMPforWireguard = true
+        enableEMPforWireguard = true
+        do {
+            wireGuardExportURL = try WireGuardConfigExporter.exportURL()
+        } catch {
             if let top = UIApplication.shared.topViewController() {
-                let toastView = ToastView(text: NSLocalizedString("KazuSign.conf missing!", comment: ""), detailText: "Unable to locate KazuSign.conf in bundle resources.")
-                toastView.show(in: top)
+                ToastView(
+                    text: "WireGuard設定を書き出せませんでした",
+                    detailText: error.localizedDescription
+                ).show(in: top)
             }
-            return
         }
-        wireGuardExportURL = url
     }
 
     private func presentResetAdiDialog() {

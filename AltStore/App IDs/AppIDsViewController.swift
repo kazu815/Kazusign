@@ -120,8 +120,14 @@ private extension AppIDsViewController
                 formatter.allowedUnits = [.minute, .hour, .day]
                 formatter.maximumUnitCount = 1
 
-                let timeInterval = formatter.string(from: currentDate, to: expirationDate)
-                let timeIntervalText = timeInterval ?? NSLocalizedString("Unknown", comment: "")
+                // Expired App IDs showed a negative duration.
+                let timeIntervalText: String
+                if expirationDate <= currentDate {
+                    timeIntervalText = "期限切れ"
+                } else {
+                    timeIntervalText = formatter.string(from: currentDate, to: expirationDate)
+                        ?? NSLocalizedString("Unknown", comment: "")
+                }
                 cell.bannerView.button.setTitle(timeIntervalText.uppercased(), for: .normal)
                 
                 attributedAccessibilityLabel.mutableString.append(timeIntervalText)
@@ -220,6 +226,14 @@ private extension AppIDsViewController
     
     func footerText() -> String {
         let count = self.dataSource.itemCount
+        if let activeTeam = self.activeTeam, activeTeam.type == .free {
+            let limit = Team.maximumFreeAppIDs
+            let remaining = max(0, limit - count)
+            if remaining == 0 {
+                return "App ID \(count) / \(limit)（上限に達しています。期限切れになるまで新しいApp IDは作れません）"
+            }
+            return "App ID \(count) / \(limit)（あと\(remaining)個まで登録できます）"
+        }
         return count == 1
             ? NSLocalizedString("1 App ID", comment: "")
             : String(format: NSLocalizedString("%@ App IDs", comment: ""), NSNumber(value: count))
