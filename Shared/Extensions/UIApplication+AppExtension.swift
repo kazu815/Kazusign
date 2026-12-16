@@ -52,7 +52,7 @@ public extension UIViewController
     {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let top = UIApplication.shared.topViewController() ?? self
+            let top = UIApplication.alt_shared?.topViewController() ?? self
             let transitioning = top.isBeingDismissed
                 || top.transitionCoordinator != nil
                 || self.isBeingDismissed
