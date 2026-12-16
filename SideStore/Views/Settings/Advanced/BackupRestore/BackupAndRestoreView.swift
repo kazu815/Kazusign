@@ -101,6 +101,7 @@ struct BackupAndRestoreView: View {
                     }
                 }
             }
+            .ignoresSafeArea()
         }
         .alert("バックアップを復号", isPresented: $showingImportPasswordAlert) {
             SecureField("ファイルのパスワード", text: $importFilePassword)

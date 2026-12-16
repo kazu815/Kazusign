@@ -32,7 +32,15 @@ final class RemoveBackupDataOperation: BasePipelineOperation<InstallAppOperation
             self.backupDirectoryURL(for: installedApp)
         }
         guard let backupDirectoryURL else {
-            throw OperationError.missingAppGroup(name: installedApp.bundleIdentifier)
+            // KazuSign: no App Group container (e.g. extensions/profile
+            // removed at resign time) means there is no accessible
+            // backup to clean up. That must not fail delete/remove:
+            // previously the uninstall had already succeeded, this
+            // threw, the record was never removed, and the app only
+            // disappeared later via reconciliation.
+            debugLog("[RemoveBackupDataOperation] No App Group backup directory; skipping backup cleanup.")
+            self.setProgress(100)
+            return true
         }
         
         guard FileManager.default.fileExists(atPath: backupDirectoryURL.path) else {
@@ -43,10 +51,16 @@ final class RemoveBackupDataOperation: BasePipelineOperation<InstallAppOperation
         
         self.setProgress(60)
         let intent = NSFileAccessIntent.writingIntent(with: backupDirectoryURL, options: [.forDeleting])
-        try await self.coordinator.coordinate(with: [intent], queue: self.coordinatorQueue)
-        
-        self.setProgress(80)
-        try self.removeBackupItem(at: intent.url, backupDirectoryURL: backupDirectoryURL, coordinatorError: nil)
+        do {
+            try await self.coordinator.coordinate(with: [intent], queue: self.coordinatorQueue)
+            self.setProgress(80)
+            try self.removeBackupItem(at: intent.url, backupDirectoryURL: backupDirectoryURL, coordinatorError: nil)
+        } catch {
+            // Backup cleanup is best-effort: failing it must not turn a
+            // successful delete/remove/restore into a reported failure
+            // or block the record removal that follows.
+            debugLog("[RemoveBackupDataOperation] Backup cleanup failed (ignored): \(error.localizedDescription)")
+        }
         
         self.setProgress(100)
         return true

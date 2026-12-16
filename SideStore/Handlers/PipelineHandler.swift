@@ -514,7 +514,7 @@ final class PipelineHandler: PipelineExecutionHandler,
                 imagePicker.allowsEditing = true
                 imagePicker.delegate = pickerDelegate
                 objc_setAssociatedObject(imagePicker, "pickerDelegate", pickerDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-                presenter.present(imagePicker, animated: true)
+                presenter.kazuPresentSafely(imagePicker)
                 #else
                 TVWebFileTransferManager.shared.startImport(
                     acceptedExtensions: ["png", "jpg", "jpeg"],

@@ -252,8 +252,10 @@ class ImportExport {
         }
         
         documentPicker.delegate = Self.documentPickerHandler
-        // Present the picker
-        presentingViewController.present(documentPicker, animated: true, completion: nil)
+        documentPicker.modalPresentationStyle = .formSheet
+        // Callers are often context-menu actions; presenting while
+        // the menu dismisses can leave a black picker.
+        presentingViewController.kazuPresentSafely(documentPicker)
         #else
         TVWebFileTransferManager.shared.startImport(
             acceptedExtensions: ["zip", "backup"],

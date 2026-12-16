@@ -967,7 +967,10 @@ private extension MyAppsViewController
         
         let documentPickerViewController = UIDocumentPickerViewController(forOpeningContentTypes: supportedTypes, asCopy: true)
         documentPickerViewController.delegate = self
-        self.present(documentPickerViewController, animated: true, completion: nil)
+        documentPickerViewController.modalPresentationStyle = .formSheet
+        // The action sheet that triggered this is still dismissing;
+        // presenting immediately intermittently gave a black picker.
+        self.kazuPresentSafely(documentPickerViewController)
     }
     #else
     private func presentTVWebTransfer()
@@ -1701,7 +1704,8 @@ private extension MyAppsViewController
         // Don't set delegate to avoid conflicting with import callbacks.
         // documentPicker.delegate = self
         
-        self.present(documentPicker, animated: true, completion: nil)
+        documentPicker.modalPresentationStyle = .formSheet
+        self.kazuPresentSafely(documentPicker)
         #else
         TVWebFileTransferManager.shared.startExport(fileURL: backupURL, title: "Export App Backup", presentingVC: self)
         #endif
@@ -1751,7 +1755,7 @@ private extension MyAppsViewController
             popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 0, height: 0)
             popover.permittedArrowDirections = []
         }
-        self.present(imagePicker, animated: true, completion: nil)
+        self.kazuPresentSafely(imagePicker)
         #else
         TVWebFileTransferManager.shared.startImport(
             acceptedExtensions: ["png", "jpg", "jpeg"],

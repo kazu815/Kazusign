@@ -829,7 +829,9 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
     }
     
     func getMappedError(for operation: AppOperation, error: Error) -> Error {
-        var appName: String!
+        // KazuSign: was String! and string interpolation printed
+        // Optional("Noiseless") in error titles.
+        var appName: String = NSLocalizedString("Unknown App", comment: "")
         if let app = operation.app as? (NSManagedObject & AppProtocol) {
             if let context = app.managedObjectContext {
                 context.performAndWait {

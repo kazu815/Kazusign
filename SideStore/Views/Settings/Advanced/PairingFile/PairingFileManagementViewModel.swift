@@ -95,7 +95,8 @@ public final class PairingFileManagementViewModel: ObservableObject {
         )
         picker.delegate = delegate
         picker.shouldShowFileExtensions = true
-        topVC.present(picker, animated: true)
+        picker.modalPresentationStyle = .formSheet
+        topVC.kazuPresentSafely(picker)
         #endif
     }
 

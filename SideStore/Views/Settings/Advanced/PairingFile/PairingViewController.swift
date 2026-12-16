@@ -66,7 +66,10 @@ final class PairingViewController: NSObject {
             picker.shouldShowFileExtensions = true
             // KazuSign: isPairingReset is cleared by a successful import
             // only; clearing it here resurrected deleted files on cancel.
-            (UIApplication.shared.topViewController() ?? vc).present(picker, animated: true)
+            picker.modalPresentationStyle = .formSheet
+            // This runs from an alert action, while the alert is
+            // still dismissing: wait for dismissal before presenting.
+            vc.kazuPresentSafely(picker)
         })
         #endif
         

@@ -39,3 +39,40 @@ public extension UIApplication
         return root
     }
 }
+
+public extension UIViewController
+{
+    /// KazuSign: presenting (especially UIDocumentPickerViewController)
+    /// while an action sheet / alert / context menu is still dismissing
+    /// intermittently produced a black, stuck picker on iPad. Wait until
+    /// any dismissal transition has finished and present from the
+    /// topmost view controller instead of a covered one.
+    /// needs proper testing on device.
+    func kazuPresentSafely(_ viewControllerToPresent: UIViewController, animated: Bool = true, attempt: Int = 0)
+    {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let top = UIApplication.shared.topViewController() ?? self
+            let transitioning = top.isBeingDismissed
+                || top.transitionCoordinator != nil
+                || self.isBeingDismissed
+                || self.presentedViewController?.isBeingDismissed == true
+                || self.presentedViewController?.transitionCoordinator != nil
+            if transitioning && attempt < 12 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.kazuPresentSafely(viewControllerToPresent, animated: animated, attempt: attempt + 1)
+                }
+                return
+            }
+            // A still-presented controller (e.g. the action sheet that
+            // triggered this) would cover the new presentation.
+            if top.presentedViewController != nil && attempt < 12 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.kazuPresentSafely(viewControllerToPresent, animated: animated, attempt: attempt + 1)
+                }
+                return
+            }
+            top.present(viewControllerToPresent, animated: animated, completion: nil)
+        }
+    }
+}

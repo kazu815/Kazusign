@@ -118,7 +118,7 @@ public enum InstallAppDialog {
                     preferredStyle: .alert
                 )
                 errorAlert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default))
-                presentingVC.present(errorAlert, animated: true)
+                presentingVC.kazuPresentSafely(errorAlert)
                 return
             }
             
@@ -127,7 +127,7 @@ public enum InstallAppDialog {
             }
         })
         
-        presentingVC.present(alert, animated: true)
+        presentingVC.kazuPresentSafely(alert)
     }
     
     public static func present(
@@ -213,6 +213,6 @@ public enum InstallAppDialog {
             onCancel()
         })
         
-        presentingVC.present(alert, animated: true)
+        presentingVC.kazuPresentSafely(alert)
     }
 }

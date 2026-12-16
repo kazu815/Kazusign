@@ -743,7 +743,8 @@ struct DeveloperOptionsView: View {
             }
         }
         picker.delegate = ImportExport.documentPickerHandler
-        top.present(picker, animated: true)
+        picker.modalPresentationStyle = .formSheet
+        top.kazuPresentSafely(picker)
         #else
         TVWebFileTransferManager.shared.startImport(
             acceptedExtensions: ["sideconf", "json"],
@@ -785,7 +786,8 @@ struct DeveloperOptionsView: View {
             try accountData.write(to: tmpPath)
             #if !os(tvOS)
             let exportVC = UIDocumentPickerViewController(forExporting: [tmpPath], asCopy: false)
-            top.present(exportVC, animated: true)
+            exportVC.modalPresentationStyle = .formSheet
+            top.kazuPresentSafely(exportVC)
             #else
             TVWebFileTransferManager.shared.startExport(fileURL: tmpPath, title: "Export Account", presentingVC: top)
             #endif
