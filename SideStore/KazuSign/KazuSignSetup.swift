@@ -103,24 +103,53 @@ enum KazuSignAntiSplitGuard {
 
     /// Record the lock if none exists yet. Existing locks are never overwritten.
     static func lockIfNeeded(originalBundleID: String, resignedBundleID: String) {
+        guard !originalBundleID.isEmpty, !resignedBundleID.isEmpty else { return }
         var dict = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
         guard dict[originalBundleID] == nil else { return }
         dict[originalBundleID] = resignedBundleID
         UserDefaults.standard.set(dict, forKey: defaultsKey)
     }
 
+    /// Record the actual resigned bundle ID after a successful operation.
+    ///
+    /// Locking only on success (instead of at preflight) matters: the first
+    /// install of an IPA arrives as a non-InstalledApp, so preflight cannot
+    /// know the final ID (custom ID / append-team choice happen later in
+    /// the pipeline), and locking a candidate from a failed attempt would
+    /// poison later retries. `overwriteStaleLock` is only for a fresh
+    /// install with no managed record left (e.g. the old copy was deleted
+    /// from the Home Screen); without it that reinstall could never proceed
+    /// after a team change, because no UI exists to clear the stale lock.
+    static func recordSuccess(originalBundleID: String, resignedBundleID: String, overwriteStaleLock: Bool) {
+        guard !originalBundleID.isEmpty, !resignedBundleID.isEmpty else { return }
+        var dict = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
+        if let locked = dict[originalBundleID], locked != resignedBundleID, !overwriteStaleLock {
+            return
+        }
+        dict[originalBundleID] = resignedBundleID
+        UserDefaults.standard.set(dict, forKey: defaultsKey)
+    }
+
+    /// Forget the lock after the user deliberately deletes/removes the app,
+    /// so a later reinstall (possibly under a different team) is not blocked
+    /// forever by an ID that no longer exists on the device.
+    static func unlock(originalBundleID: String) {
+        var dict = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
+        guard dict.removeValue(forKey: originalBundleID) != nil else { return }
+        UserDefaults.standard.set(dict, forKey: defaultsKey)
+    }
+
     /// Validate an operation that would install/refresh `originalBundleID`
     /// under `candidateResignedBundleID`. Returns a user-facing warning when
-    /// the operation must stop, or nil when it may proceed (recording the
-    /// lock on first sight).
+    /// the operation must stop, or nil when it may proceed. Does not record
+    /// a lock; see `recordSuccess`.
     static func validate(originalBundleID: String, candidateResignedBundleID: String) -> String? {
-        if let locked = lockedResignedBundleID(forOriginalBundleID: originalBundleID) {
-            guard locked == candidateResignedBundleID else {
-                return "アプリ分裂防止のため中止しました。「\(originalBundleID)」は \(locked) として管理されていますが、今回の署名では \(candidateResignedBundleID) になってしまいます。Apple ID（Team）を変えた場合は、旧アプリのデータを書き出してから入れ直してください。"
-            }
+        guard let locked = lockedResignedBundleID(forOriginalBundleID: originalBundleID) else {
             return nil
         }
-        lockIfNeeded(originalBundleID: originalBundleID, resignedBundleID: candidateResignedBundleID)
+        guard locked == candidateResignedBundleID else {
+            return "アプリ分裂防止のため中止しました。「\(originalBundleID)」は \(locked) として管理されていますが、今回の署名では \(candidateResignedBundleID) になってしまいます。Apple ID（Team）を変えた場合は、旧アプリのデータを書き出したうえで、KazuSignから旧アプリを削除してから入れ直してください。"
+        }
         return nil
     }
 }
