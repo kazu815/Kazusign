@@ -246,7 +246,14 @@ struct DocumentPickerView: UIViewControllerRepresentable {
     let onPick: (URL?) -> Void
     
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        // Drop dynamic types and always include .data: a picker opened
+        // with only dynamic/imported types can present blank.
+        var types = contentTypes.filter { !$0.isDynamic }
+        if !types.contains(.data) {
+            types.append(.data)
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+        picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker
     }

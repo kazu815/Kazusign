@@ -60,7 +60,13 @@ public enum InstallAppDialog {
                 }
             }
             alertController.addAction(UIAlertAction(title: "ファイルから選ぶ", style: .default) { _ in
-                onChooseFiles()
+                // KazuSign: a UIAlertAction handler runs while the sheet
+                // is still dismissing; presenting the document picker in
+                // that window intermittently gave a blank picker on
+                // iPad. Wait for the dismissal to actually finish.
+                alertController.dismiss(animated: true) {
+                    onChooseFiles()
+                }
             })
             #else
             let alertController = UIAlertController(
@@ -74,7 +80,9 @@ public enum InstallAppDialog {
             #endif
             
             alertController.addAction(UIAlertAction(title: "URLからインストール", style: .default) { _ in
-                self.presentURLInputDialog(from: presentingVC, onConfirm: onConfirm)
+                alertController.dismiss(animated: true) {
+                    self.presentURLInputDialog(from: presentingVC, onConfirm: onConfirm)
+                }
             })
             alertController.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
             

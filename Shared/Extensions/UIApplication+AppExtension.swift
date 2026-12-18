@@ -52,27 +52,43 @@ public extension UIViewController
     {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let top = UIApplication.alt_shared?.topViewController() ?? self
-            let transitioning = top.isBeingDismissed
-                || top.transitionCoordinator != nil
-                || self.isBeingDismissed
-                || self.presentedViewController?.isBeingDismissed == true
-                || self.presentedViewController?.transitionCoordinator != nil
-            if transitioning && attempt < 12 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            // Prefer presenting from self when self is actually in a
+            // window; topViewController() can otherwise land on a
+            // controller in another scene or one that is on its way
+            // out, which left the document picker blank on iPad.
+            let basePresenter: UIViewController
+            if self.viewIfLoaded?.window != nil {
+                basePresenter = self
+            } else if let top = UIApplication.alt_shared?.topViewController(),
+                      top.viewIfLoaded?.window != nil {
+                basePresenter = top
+            } else {
+                basePresenter = self
+            }
+            // If self legitimately presents a stable sheet, stack on
+            // top of it; only a dismissing presented controller is a
+            // reason to wait.
+            var presenter = basePresenter
+            while let presented = presenter.presentedViewController,
+                  !presented.isBeingDismissed,
+                  presented.transitionCoordinator == nil {
+                presenter = presented
+            }
+            let busy = presenter.isBeingDismissed
+                || presenter.isBeingPresented
+                || presenter.transitionCoordinator != nil
+                || presenter.presentedViewController != nil
+                || presenter.viewIfLoaded?.window == nil
+            if busy && attempt < 20 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                     self?.kazuPresentSafely(viewControllerToPresent, animated: animated, attempt: attempt + 1)
                 }
                 return
             }
-            // A still-presented controller (e.g. the action sheet that
-            // triggered this) would cover the new presentation.
-            if top.presentedViewController != nil && attempt < 12 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    self?.kazuPresentSafely(viewControllerToPresent, animated: animated, attempt: attempt + 1)
-                }
-                return
+            if busy {
+                NSLog("[KazuSign] kazuPresentSafely: presenter still busy after retries, presenting anyway from %@", String(describing: type(of: presenter)))
             }
-            top.present(viewControllerToPresent, animated: animated, completion: nil)
+            presenter.present(viewControllerToPresent, animated: animated, completion: nil)
         }
     }
 }

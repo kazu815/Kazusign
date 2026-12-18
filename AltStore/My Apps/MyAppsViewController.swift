@@ -960,16 +960,18 @@ private extension MyAppsViewController
     #if !os(tvOS)
     private func presentDocumentPicker()
     {
-        var supportedTypes = UTType.types(tag: "ipa", tagClass: .filenameExtension, conformingTo: nil)
-        if supportedTypes.isEmpty {
-            supportedTypes = [UTType.ipa, .data]
-        }
-        
-        let documentPickerViewController = UIDocumentPickerViewController(forOpeningContentTypes: supportedTypes, asCopy: true)
+        // KazuSign: UTType.types(tag: "ipa", ...) can include dynamic
+        // types, and a picker opened with only the imported
+        // com.apple.itunes.ipa type intermittently presented as a
+        // blank screen on iPadOS 27. Open with the plain system .data
+        // type (the pairing picker, which works on device, likewise
+        // uses standard types) and validate the extension on pick.
+        let documentPickerViewController = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
         documentPickerViewController.delegate = self
-        documentPickerViewController.modalPresentationStyle = .formSheet
+        documentPickerViewController.shouldShowFileExtensions = true
+        documentPickerViewController.modalPresentationStyle = .fullScreen
         // The action sheet that triggered this is still dismissing;
-        // presenting immediately intermittently gave a black picker.
+        // presenting immediately intermittently gave a blank picker.
         self.kazuPresentSafely(documentPickerViewController)
     }
     #else
@@ -1704,7 +1706,7 @@ private extension MyAppsViewController
         // Don't set delegate to avoid conflicting with import callbacks.
         // documentPicker.delegate = self
         
-        documentPicker.modalPresentationStyle = .formSheet
+        documentPicker.modalPresentationStyle = .fullScreen
         self.kazuPresentSafely(documentPicker)
         #else
         TVWebFileTransferManager.shared.startExport(fileURL: backupURL, title: "Export App Backup", presentingVC: self)
@@ -2864,6 +2866,22 @@ extension MyAppsViewController: UIDocumentPickerDelegate
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL])
     {
         guard let fileURL = urls.first else { return }
+
+        // The picker opens with .data (see presentDocumentPicker), so
+        // reject non-IPA files here with a clear message.
+        guard fileURL.pathExtension.lowercased() == "ipa" else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self else { return }
+                let alert = UIAlertController(
+                    title: "IPAファイルではありません",
+                    message: "拡張子が .ipa のファイルを選んでください。",
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.kazuPresentSafely(alert)
+            }
+            return
+        }
 
         // The picker is still dismissing here; presenting immediately
         // can silently lose the confirmation dialog.

@@ -252,7 +252,7 @@ class ImportExport {
         }
         
         documentPicker.delegate = Self.documentPickerHandler
-        documentPicker.modalPresentationStyle = .formSheet
+        documentPicker.modalPresentationStyle = .fullScreen
         // Callers are often context-menu actions; presenting while
         // the menu dismisses can leave a black picker.
         presentingViewController.kazuPresentSafely(documentPicker)

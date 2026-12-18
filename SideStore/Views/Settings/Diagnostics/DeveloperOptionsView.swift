@@ -727,7 +727,8 @@ struct DeveloperOptionsView: View {
     private func showImportAccountPicker() {
         guard let top = UIApplication.shared.topViewController() else { return }
         #if !os(tvOS)
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType(filenameExtension: "sideconf")!, .json], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .json], asCopy: false)
+        picker.shouldShowFileExtensions = true
         ImportExport.documentPickerHandler = DocumentPickerHandler { selectedURL in
             guard let url = selectedURL else { return }
             Task { @MainActor in
@@ -743,7 +744,7 @@ struct DeveloperOptionsView: View {
             }
         }
         picker.delegate = ImportExport.documentPickerHandler
-        picker.modalPresentationStyle = .formSheet
+        picker.modalPresentationStyle = .fullScreen
         top.kazuPresentSafely(picker)
         #else
         TVWebFileTransferManager.shared.startImport(
@@ -786,7 +787,7 @@ struct DeveloperOptionsView: View {
             try accountData.write(to: tmpPath)
             #if !os(tvOS)
             let exportVC = UIDocumentPickerViewController(forExporting: [tmpPath], asCopy: false)
-            exportVC.modalPresentationStyle = .formSheet
+            exportVC.modalPresentationStyle = .fullScreen
             top.kazuPresentSafely(exportVC)
             #else
             TVWebFileTransferManager.shared.startExport(fileURL: tmpPath, title: "Export Account", presentingVC: top)

@@ -22,7 +22,9 @@ final class PairingFileManager: NSObject {
 
     static var supportedContentTypes: [UTType] {
         var types = AppConstants.Pairing.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
-        types.append(contentsOf: [.propertyList, .xml])
+        // Always include plain system types: a picker opened with only
+        // imported/dynamic types can present blank on iPadOS 27.
+        types.append(contentsOf: [.propertyList, .xml, .data])
         return types
     }
 

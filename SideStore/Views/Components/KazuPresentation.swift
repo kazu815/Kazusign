@@ -29,14 +29,17 @@ struct KazuDocumentPicker: UIViewControllerRepresentable {
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // An empty or purely dynamic type list can leave the picker with
-        // nothing selectable; fall back to generic data in that case.
-        var types = allowedContentTypes
-        if types.isEmpty || types.allSatisfy({ $0.isDynamic }) {
+        // KazuSign: dynamic types (UTType(filenameExtension:) for
+        // undeclared extensions like p12/mobileprovision) can leave
+        // the picker blank on iPadOS 27. Drop them and always include
+        // the plain system .data type; callers validate on import.
+        var types = allowedContentTypes.filter { !$0.isDynamic }
+        if !types.contains(.data) {
             types.append(.data)
         }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker
     }
