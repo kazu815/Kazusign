@@ -41,12 +41,13 @@ extension SettingsViewController
     private enum AppRefreshRow: Int, CaseIterable
     {
         case backgroundRefresh
-        case noIdleTimeout        
+        case noIdleTimeout
         case addToSiri
         case disableAppLimit
+        case refreshInterval // KazuSign: programmatic row, no storyboard cell
         
         static var allCases: [AppRefreshRow] {
-            var c: [AppRefreshRow] = [.backgroundRefresh, .noIdleTimeout, .addToSiri]
+            var c: [AppRefreshRow] = [.backgroundRefresh, .noIdleTimeout, .refreshInterval, .addToSiri]
 
             // conditional entries go at the last to preserve ordering
             if UserDefaults.standard.isCowExploitSupported || !ProcessInfo().sparseRestorePatched
@@ -986,9 +987,18 @@ extension SettingsViewController
         if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
             return AccountVerificationRow.preferredHeight
         }
+        if Section.allCases[indexPath.section] == .appRefresh,
+           AppRefreshRow.allCases[indexPath.row] == .refreshInterval
+        {
+            return 44
+        }
+
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
             let row = AdvancedSettingsRow.allCases[indexPath.row]
+            effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
+        } else if Section.allCases[indexPath.section] == .appRefresh {
+            let row = AppRefreshRow.allCases[indexPath.row]
             effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
         } else {
             effectiveIndexPath = indexPath
@@ -1015,9 +1025,18 @@ extension SettingsViewController
         if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
             return 0
         }
+        if Section.allCases[indexPath.section] == .appRefresh,
+           AppRefreshRow.allCases[indexPath.row] == .refreshInterval
+        {
+            return 0
+        }
+
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
             let row = AdvancedSettingsRow.allCases[indexPath.row]
+            effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
+        } else if Section.allCases[indexPath.section] == .appRefresh {
+            let row = AppRefreshRow.allCases[indexPath.row]
             effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
         } else {
             effectiveIndexPath = indexPath
@@ -1049,9 +1068,31 @@ extension SettingsViewController
             return cell
         }
         
+        // KazuSign: refresh-interval row lives in REFRESHING APPS but has
+        // no storyboard cell; build it here. Other appRefresh rows map
+        // back to their storyboard row via rawValue.
+        if Section.allCases[indexPath.section] == .appRefresh,
+           AppRefreshRow.allCases[indexPath.row] == .refreshInterval
+        {
+            let cell = InsetGroupTableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.style = .middle
+            cell.isSelectable = true
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+            cell.textLabel?.text = "更新間隔"
+            cell.textLabel?.textColor = .white
+            cell.detailTextLabel?.text = "\(UserDefaults.standard.kazusignRefreshIntervalDays)日ごと"
+            cell.detailTextLabel?.textColor = UIColor.white.withAlphaComponent(0.7)
+            cell.backgroundColor = .clear
+            return cell
+        }
+
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
             let row = AdvancedSettingsRow.allCases[indexPath.row]
+            effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
+        } else if Section.allCases[indexPath.section] == .appRefresh {
+            let row = AppRefreshRow.allCases[indexPath.row]
             effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
         } else {
             effectiveIndexPath = indexPath
@@ -1177,6 +1218,24 @@ extension SettingsViewController
             case .backgroundRefresh: break
             case .noIdleTimeout: break
             case .disableAppLimit: break
+            case .refreshInterval:
+                tableView.deselectRow(at: indexPath, animated: true)
+                let sheet = UIAlertController(title: "更新間隔", message: "何日ごとに自動更新するか選んでください。期限が2日以内に迫ったアプリは間隔に関係なく更新されます。", preferredStyle: .actionSheet)
+                for days in 1...6
+                {
+                    let mark = days == UserDefaults.standard.kazusignRefreshIntervalDays ? " ✓" : ""
+                    sheet.addAction(UIAlertAction(title: "\(days)日ごと\(mark)", style: .default) { [weak self] _ in
+                        UserDefaults.standard.kazusignRefreshIntervalDays = days
+                        self?.tableView.reloadRows(at: [indexPath], with: .none)
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+                if let popover = sheet.popoverPresentationController
+                {
+                    popover.sourceView = tableView.cellForRow(at: indexPath) ?? tableView
+                    popover.sourceRect = popover.sourceView?.bounds ?? .zero
+                }
+                self.present(sheet, animated: true)
             case .addToSiri:
 //                guard #available(iOS 14, *) else { return }   // our min deployment is iOS 15 now :) so commented out
                 #if !os(tvOS)

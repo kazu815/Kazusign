@@ -107,7 +107,7 @@ extension RefreshAllAppsIntent
 }
 
 @available(iOS 17.0, tvOS 17.0, *)
-struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, PredictableIntent, ProgressReportingIntent, ForegroundContinuableIntent
+struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, PredictableIntent, ProgressReportingIntent
 {
     static let intentClassName = "RefreshAllIntent"
     
@@ -205,19 +205,16 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
                 }
                 return .result(dialog: "\(count)個のアプリを更新しました。")
             case .timedOut:
-                // We took too long to finish and return the final result,
-                // so we'll now present a normal notification when finished.
+                // KazuSign: never request foreground continuation here.
+                // The daily automation runs unattended; the old
+                // requestToContinueInForeground() put up a
+                // "continue in app?" prompt nobody is there to tap.
+                // The refresh keeps running under the pipeline's
+                // background-task assertion and reports via notification.
+                // On iOS 27+ the long-running intent below is the
+                // supported path and does not hit this deadline at all.
                 let operation = await self.operationActor.operation
                 operation?.presentsFinishedNotification = true
-
-                do {
-                    try await self.requestToContinueInForeground()
-                } catch {
-                    // Foreground continuation denied/unavailable: the
-                    // refresh may still finish and notify; don't report
-                    // the whole shortcut as failed for this alone.
-                    debugLog("[RefreshAllAppsIntent] requestToContinueInForeground failed: \(error)")
-                }
                 return .result(dialog: "アプリの更新を続けています。完了したら通知します。")
             }
         }
@@ -230,7 +227,7 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
 }
 
 @available(iOS 17.0, tvOS 17.0, *)
-private extension RefreshAllAppsIntent
+extension RefreshAllAppsIntent
 {
     func refreshAllApps() async throws -> Int
     {
@@ -277,6 +274,57 @@ private extension RefreshAllAppsIntent
             Task {
                 await self.operationActor.set(operation)
             }
+        }
+    }
+}
+
+// KazuSign: unattended daily automation on iOS 27+.
+//
+// The plain intent above gets ~30s from Shortcuts; a refresh that runs
+// longer used to ask to continue in the foreground, which blocks an
+// unattended automation on a confirmation prompt. LongRunningIntent
+// hands the work to a system-managed background task instead, so
+// perform() only returns after the refresh actually finishes. That
+// also keeps the Shortcut's following "disconnect VPN" action from
+// running (and killing the loopback tunnel) before the refresh ends.
+@available(iOS 27.0, tvOS 27.0, *)
+struct RefreshAllAppsAutoIntent: AppIntent, LongRunningIntent
+{
+    static var title: LocalizedStringResource = "アプリを自動更新"
+    static var description = IntentDescription("アプリをバックグラウンドで更新します。完了まで待つので、VPN切断より前に置いてください。")
+
+    static var supportedModes: IntentModes { .background }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("アプリを自動更新")
+    }
+
+    init()
+    {
+        self.progress.completedUnitCount = 0
+        self.progress.totalUnitCount = 1
+    }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog
+    {
+        do
+        {
+            self.progress.localizedDescription = "アプリを更新しています"
+
+            let count = try await performBackgroundTask(options: []) {
+                try await RefreshAllAppsIntent().refreshAllApps()
+            }
+
+            self.progress.completedUnitCount = 1
+
+            if count == 0 {
+                return .result(dialog: "更新が必要なアプリはありませんでした。")
+            }
+            return .result(dialog: "\(count)個のアプリを更新しました。")
+        }
+        catch
+        {
+            throw IntentError(error)
         }
     }
 }
