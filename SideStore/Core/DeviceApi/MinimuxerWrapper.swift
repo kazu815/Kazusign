@@ -237,6 +237,91 @@ public func ensureMinimuxerReady() async throws {
     }
 }
 
+/// KazuSign: errors that only mean "the WireGuard loopback tunnel was
+/// switched on a moment ago and its endpoint is not usable yet".
+/// The 6am automation turns the VPN on and immediately asks for a
+/// refresh, so these must be waited out / retried instead of failing
+/// the whole unattended run (manual runs work because the tunnel has
+/// been up for a while by then).
+public func isKazuTunnelWarmupError(_ error: Error) -> Bool {
+    if let opError = error as? OperationError {
+        switch opError {
+        case .noDevice, .notReachable, .noVPN, .invalidVPN,
+             .minimuxerNotStarted, .noConnection, .timedOut:
+            return true
+        default:
+            break
+        }
+    }
+    let text = (error as NSError).localizedDescription
+    return text.contains("DeviceEndpointNotInitialized")
+        || text.contains("tunnel peer")
+        || text.contains("not yet reachable")
+}
+
+/// KazuSign: wait until the loopback tunnel endpoint is actually
+/// reachable, escalating recovery while waiting. A plain sleep is
+/// not enough: minimuxer can cache an uninitialized endpoint from
+/// the moment the VPN came up, so EMProxy (and, if that does not
+/// help, minimuxer itself) is restarted during the wait.
+public func waitForMinimuxerReady(timeoutSeconds: Double = 90) async throws {
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
+    var lastError: Error?
+    var attempt = 0
+    var lastEMProxyRestart = Date.distantPast
+    var lastMinimuxerRestart = Date.distantPast
+
+    while true {
+        try Task.checkCancellation()
+        // The endpoint snapshot is taken when minimuxer starts /
+        // the network changes; right after WireGuard comes up it
+        // can still say DeviceEndpointNotInitialized until the
+        // endpoint is explicitly refreshed (CellularRefreshManager
+        // relies on the same call).
+        await minimuxer.network.refreshEndpoint()
+        do {
+            try await ensureMinimuxerReady()
+            if attempt > 0 {
+                debugLog("[KazuSign] Tunnel became ready after \(attempt) warmup attempt(s)")
+            }
+            return
+        } catch {
+            guard isKazuTunnelWarmupError(error) else { throw error }
+            lastError = error
+            attempt += 1
+            debugLog("[KazuSign] Tunnel not ready yet (attempt \(attempt)): \(error)")
+
+            let now = Date()
+            guard now < deadline else { break }
+
+            // Escalating recovery, throttled so we do not thrash the
+            // proxy while the tunnel is simply still coming up.
+            if UserDefaults.standard.enableEMPforWireguard,
+               now.timeIntervalSince(lastEMProxyRestart) >= 15 {
+                lastEMProxyRestart = now
+                debugLog("[KazuSign] Restarting EMProxy while waiting for tunnel")
+                try? await stopEMProxy()
+                try? await startEMProxy()
+            } else if now.timeIntervalSince(lastMinimuxerRestart) >= 30,
+                      let pairingFile = PairingFileManager.shared.fetchPairingFile() {
+                lastMinimuxerRestart = now
+                debugLog("[KazuSign] Restarting minimuxer while waiting for tunnel")
+                try? await minimuxerStop()
+                try? await AppBootManager.shared.startMinimuxer(pairingFile: pairingFile)
+            }
+
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            try await Task.sleep(nanoseconds: UInt64(min(4.0, remaining) * 1_000_000_000))
+        }
+    }
+
+    if let lastError {
+        throw lastError
+    }
+    throw OperationError.timedOut
+}
+
 extension MinimuxerError {
     var asOperationError: OperationError {
         switch self {

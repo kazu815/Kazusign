@@ -229,10 +229,20 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
 @available(iOS 17.0, tvOS 17.0, *)
 extension RefreshAllAppsIntent
 {
-    func refreshAllApps() async throws -> Int
+    func refreshAllApps(waitForTunnel: Bool = false) async throws -> Int
     {
         try await DatabaseManager.shared.start()
-        
+
+        if waitForTunnel {
+            // KazuSign: the automation turns WireGuard on immediately
+            // before this runs; the tunnel endpoint needs time (and
+            // sometimes an EMProxy/minimuxer restart) before it is
+            // reachable. Absorb that here so the Shortcut needs no
+            // wait action and the unattended run does not fail with
+            // DeviceEndpointNotInitialized.
+            try await waitForMinimuxerReady(timeoutSeconds: 90)
+        }
+
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
         let installedApps = await context.perform { InstalledApp.fetchAppsForBackgroundRefresh(in: context) }
         
@@ -312,7 +322,17 @@ struct RefreshAllAppsAutoIntent: AppIntent, LongRunningIntent
             self.progress.localizedDescription = "アプリを更新しています"
 
             let count = try await performBackgroundTask(options: []) {
-                try await RefreshAllAppsIntent().refreshAllApps()
+                do {
+                    return try await RefreshAllAppsIntent().refreshAllApps(waitForTunnel: true)
+                } catch {
+                    // KazuSign: the tunnel can also drop / still be
+                    // warming up mid-refresh. One more wait + retry
+                    // inside the app beats failing the 6am run.
+                    guard isKazuTunnelWarmupError(error) else { throw error }
+                    debugLog("[RefreshAllAppsAutoIntent] Tunnel warmup error, waiting and retrying once: \(error)")
+                    try await waitForMinimuxerReady(timeoutSeconds: 60)
+                    return try await RefreshAllAppsIntent().refreshAllApps(waitForTunnel: true)
+                }
             }
 
             self.progress.completedUnitCount = 1

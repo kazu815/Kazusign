@@ -56,6 +56,40 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
 
     public static var cancelled: CancellationError { CancellationError() }
 
+    /// KazuSign: minimuxer reasons are raw English diagnostics
+    /// ("VPN tunnel iface is up but tunnel peer IP is not yet
+    /// reachable — Cause: DeviceEndpointNotInitialized"). Showing
+    /// them verbatim in the Shortcut error helps nobody; translate
+    /// the known ones and drop other English-only detail.
+    static func japaneseDetail(_ reason: String) -> String? {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("DeviceEndpointNotInitialized")
+            || trimmed.contains("tunnel peer")
+            || trimmed.contains("not yet reachable") {
+            return "VPNトンネルの準備がまだ終わっていません"
+        }
+        if trimmed.contains("Connection refused") || trimmed.contains("connection refused") {
+            return "端末側の接続先がまだ応答していません"
+        }
+        if trimmed.contains("timed out") || trimmed.contains("Timed out") {
+            return "端末からの応答がありません（タイムアウト）"
+        }
+        // Keep detail that is already Japanese; drop English-only
+        // diagnostics instead of embedding them in the message.
+        let hasJapanese = trimmed.unicodeScalars.contains {
+            (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
+        }
+        return hasJapanese ? trimmed : nil
+    }
+
+    static func withDetail(_ base: String, reason: String, guidance: String) -> String {
+        if let detail = japaneseDetail(reason) {
+            return "\(base)（\(detail)）。\(guidance)"
+        }
+        return "\(base)。\(guidance)"
+    }
+
     public var rawDescription: String {
         switch self {
         case .noInstalledApps:
@@ -100,9 +134,9 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .invalidResponse(let reason):
             return "サーバーから正しい応答が返りませんでした（\(reason)）。Wi-Fiに接続して、しばらく待ってからもう一度試してください。"
         case .invalidVPN(let reason):
-            return "WireGuard（「KazuSign」トンネル）が有効になっていません（\(reason)）。WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。"
+            return Self.withDetail("WireGuard（「KazuSign」トンネル）が有効になっていません", reason: reason, guidance: "WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。")
         case .minimuxerNotStarted(let reason):
-            return "端末との接続がまだ開始されていません（\(reason)）。ペアリングファイルを取り込んで、WireGuard（「KazuSign」トンネル）をオンにしてから試してください。"
+            return Self.withDetail("端末との接続がまだ開始されていません", reason: reason, guidance: "ペアリングファイルを取り込んで、WireGuard（「KazuSign」トンネル）をオンにしてから試してください。")
         case .missingAppBundle(let reason):
             return "アプリ本体が見つかりませんでした（\(reason)）。IPAファイルが壊れていないか確認して、入手し直してください。"
         case .missingAppGroup(let name):
@@ -114,13 +148,13 @@ public enum OperationError: LocalizedError, CustomNSError, Sendable, Equatable {
         case .missingUpdate(let appName):
             return "「\(appName)」の対応アップデートが見つかりませんでした。"
         case .noConnection(let reason):
-            return "ネットワークに接続できません（\(reason)）。Wi-Fiに接続してから試してください。"
+            return Self.withDetail("ネットワークに接続できません", reason: reason, guidance: "Wi-Fiに接続してから試してください。")
         case .noDevice(let reason):
-            return "端末に接続できません（\(reason)）。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。"
+            return Self.withDetail("端末に接続できません", reason: reason, guidance: "Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。")
         case .noVPN(let reason):
-            return "WireGuard（「KazuSign」トンネル）が有効になっていません（\(reason)）。WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。"
+            return Self.withDetail("WireGuard（「KazuSign」トンネル）が有効になっていません", reason: reason, guidance: "WireGuardアプリで「KazuSign」トンネルをオンにしてから、もう一度試してください。")
         case .notReachable(let reason):
-            return reason.isEmpty ? "端末に接続できません。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。" : "端末に接続できません（\(reason)）。Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。"
+            return Self.withDetail("端末に接続できません", reason: reason, guidance: "Wi-FiとWireGuard（「KazuSign」トンネル）がオンか確認してください。")
         case .openAppFailed(let name):
             return "「\(name)」を起動できませんでした。ホーム画面から直接起動してください。"
         case .pairingNotComplete(let reason):
